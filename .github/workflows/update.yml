@@ -96,7 +96,16 @@ jobs:
       - uses: actions/upload-pages-artifact@v5
         with:
           path: _site
+      # GitHub sometimes can't find the files it was just handed ("No artifacts named github-pages"), so a failed
+      # publish waits 20 seconds and tries once more (since Dec 11, 2026; about 1 in 5 runs failed this way).
       - id: deploy
+        uses: actions/deploy-pages@v5
+        continue-on-error: true
+      - name: Wait before trying the publish again
+        if: steps.deploy.outcome == 'failure'
+        run: sleep 20
+      - id: deploy_retry
+        if: steps.deploy.outcome == 'failure'
         uses: actions/deploy-pages@v5
 
   # Sends one test notification to your phone; touches nothing else.
