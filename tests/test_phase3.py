@@ -258,3 +258,30 @@ def test_estimates_relevel_last_season():
     new = TR.estimates(cur, prev, fits, [1, 2])["teams"][1]["off"][f"fg_{z}"]
     assert old > 0.43                      # pulled up toward last season's level
     assert abs(new - 0.40) < 1e-9          # an average team stays at this season's league level
+
+
+def test_recent_level_and_total_fix():
+    """League level leans toward the last 30 days; the totals fix is half the recent average miss."""
+    import sqlite3
+    import pandas as pd
+    from pipeline.models import game_sims as GS
+    days = pd.date_range("2026-10-21", "2026-12-10").strftime("%Y-%m-%d")
+    rows = [{"game_date": d, "pts": 115.0 if d < "2026-11-10" else 105.0,
+             "poss": 102.0 if d < "2026-11-10" else 96.0} for d in days for _ in range(10)]
+    cur = pd.DataFrame(rows)
+    season_ppp = float(cur.pts.sum() / cur.poss.sum())
+    ppp, scale = GS.recent_level(cur, season_ppp, "2026-12-11")
+    assert ppp < season_ppp and abs(ppp - (0.5 * season_ppp + 0.5 * 105 / 96)) < 1e-9
+    assert scale < 1 and abs(scale - (0.5 * cur.poss.mean() + 0.5 * 96) / cur.poss.mean()) < 1e-9
+    assert GS.recent_level(cur.head(50), season_ppp, "2026-12-11") == (season_ppp, 1.0)
+    c = sqlite3.connect(":memory:")
+    c.executescript("""
+        CREATE TABLE games (game_id TEXT, season_id TEXT, status TEXT, home_score INT, away_score INT, tip_utc TEXT);
+        CREATE TABLE model_runs (run_id INT, started_at TEXT);
+        CREATE TABLE game_projections (run_id INT, game_id TEXT, total_mean REAL);""")
+    for i in range(60):
+        c.execute("INSERT INTO games VALUES (?, '2026-27', 'final', 110, 110, ?)", (f"g{i}", f"2026-12-01T{i % 24:02d}:00:00Z"))
+        c.execute("INSERT INTO model_runs VALUES (?, '2026-11-30T00:00:00Z')", (i,))
+        c.execute("INSERT INTO game_projections VALUES (?, ?, 226.0)", (i, f"g{i}"))
+    assert abs(GS.total_fix(c, "2026-27") - (-3.0)) < 1e-9          # half of the 6-point miss
+    assert GS.total_fix(c, "2025-26") == 0.0
