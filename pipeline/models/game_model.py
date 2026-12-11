@@ -60,17 +60,19 @@ def lead_slope(conn, seasons) -> float:
 class Context:
     """Everything needed to predict games on one date."""
 
-    def __init__(self, est, effects, sched, lead_effect, league_ppp, form_sd, pace_sd, strength_scale=1.0):
+    def __init__(self, est, effects, sched, lead_effect, league_ppp, form_sd, pace_sd, strength_scale=1.0,
+                 pace_scale=1.0):
         self.est, self.effects, self.sched = est, effects, sched
         self.lead_effect, self.league_ppp = lead_effect, league_ppp
         self.form_sd, self.pace_sd = form_sd, pace_sd
         self.strength_scale = strength_scale
+        self.pace_scale = pace_scale          # league pace lately against the season's (game_sims.recent_level)
 
     def inputs(self, game_id, home, away, neutral=False, roster=None):
         """Matchup rates, pace and points-per-100 shifts for one game, with each piece kept for display."""
         est, lg = self.est, self.est["league"]
         rh, ra = TR.matchup(est, home, away), TR.matchup(est, away, home)
-        pace = est["teams"][home]["off"]["pace"] * est["teams"][away]["off"]["pace"] / lg["pace"]
+        pace = est["teams"][home]["off"]["pace"] * est["teams"][away]["off"]["pace"] / lg["pace"] * self.pace_scale
         hca = 0.0 if neutral else self.effects["home_court"]
         sh = self.sched.get((game_id, home))
         sa = self.sched.get((game_id, away))
@@ -97,7 +99,8 @@ class Context:
                 "shift": (sim.shift_for(rh, d_home), sim.shift_for(ra, d_away)),
                 "parts": {"home_court": hca, "schedule": round(fat, 2), "schedule_detail": fat_detail,
                           "edge_scale": (round(edge_h, 2), round(edge_a, 2)),
-                          "roster_home": r_h, "roster_away": r_a, "league_adjust": round(bias, 2)}}
+                          "roster_home": r_h, "roster_away": r_a, "league_adjust": round(bias, 2),
+                          "pace_scale": round(self.pace_scale, 4)}}
 
     def predict(self, game_id, home, away, neutral=False, roster=None, n_sims=N_SIMS_LIVE, seed=0, keep=False):
         x = self.inputs(game_id, home, away, neutral, roster)
