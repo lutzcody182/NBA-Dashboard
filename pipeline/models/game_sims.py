@@ -59,6 +59,50 @@ def _histogram(values) -> list:
     return [round(float(c) / len(values), 4) for c in counts]
 
 
+# League level leans toward recent games (since Dec 11, 2026). Scoring and pace drift during a season (2026-27:
+# about 102.6 possessions a team-game in October, 98 since), and the season-long average lags. Replaying 2024-25,
+# 2025-26 and 2026-27 game by game, half season / half last-30-days plus half of the last 100 games' average total
+# miss lowered the typical totals miss in all three seasons, and took 2026-27's from about 2 points too high to
+# about 1. Spreads are unchanged: both teams move together.
+RECENT_DAYS = 30
+RECENT_WEIGHT = 0.5
+RECENT_MIN_TEAM_GAMES = 150
+TOTAL_FIX_GAMES = 100
+TOTAL_FIX_SHARE = 0.5
+TOTAL_FIX_MIN_GAMES = 50
+
+
+def recent_level(cur: pd.DataFrame, league_ppp: float, day: str):
+    """(points per possession, pace scale) leaning toward the last RECENT_DAYS of this season."""
+    if cur is None or len(cur) < 60 or "game_date" not in cur:
+        return league_ppp, 1.0
+    since = (pd.to_datetime(day) - pd.Timedelta(days=RECENT_DAYS)).strftime("%Y-%m-%d")
+    rec = cur[cur["game_date"].astype(str) >= since]
+    if len(rec) < RECENT_MIN_TEAM_GAMES:
+        return league_ppp, 1.0
+    rpp = float(rec.pts.sum() / rec.poss.sum())
+    pace, rpace = float(cur.poss.mean()), float(rec.poss.mean())
+    return (1 - RECENT_WEIGHT) * league_ppp + RECENT_WEIGHT * rpp, ((1 - RECENT_WEIGHT) * pace + RECENT_WEIGHT * rpace) / pace
+
+
+def total_fix(conn, season: str) -> float:
+    """Half the average miss on totals (actual - projected) over the last TOTAL_FIX_GAMES finished games, from
+    each game's last projection before tip-off; 0 when there are too few."""
+    try:
+        rows = conn.execute(
+            """SELECT g.home_score + g.away_score - p.total_mean
+               FROM game_projections p JOIN model_runs r ON r.run_id = p.run_id JOIN games g ON g.game_id = p.game_id
+               WHERE g.season_id = ? AND g.status = 'final' AND g.home_score IS NOT NULL AND r.started_at < g.tip_utc
+                 AND r.started_at = (SELECT MAX(r2.started_at) FROM game_projections p2
+                                     JOIN model_runs r2 ON r2.run_id = p2.run_id
+                                     WHERE p2.game_id = g.game_id AND r2.started_at < g.tip_utc)
+               ORDER BY g.tip_utc DESC LIMIT ?""", (season, TOTAL_FIX_GAMES)).fetchall()
+    except Exception:
+        return 0.0
+    miss = [r[0] for r in rows if r[0] is not None]
+    return TOTAL_FIX_SHARE * float(np.mean(miss)) if len(miss) >= TOTAL_FIX_MIN_GAMES else 0.0
+
+
 def build(conn, season: str, games: list, proj: dict, ratings_payload: dict) -> dict:
     """Simulations and player projections for `games` (rows of the games table)."""
     m = model_season(conn, season)
@@ -71,12 +115,18 @@ def build(conn, season: str, games: list, proj: dict, ratings_payload: dict) -> 
     teams = sorted({g["home_team_id"] for g in games} | {g["away_team_id"] for g in games})
     est = TR.estimates(cur, prev_tg, cal["team_rate_fits"], teams)
     league_ppp = float(cur.pts.sum() / cur.poss.sum()) if len(cur) >= 60 else float(prev_tg.pts.sum() / prev_tg.poss.sum())
+    day = min(g["game_date"] for g in games)
+    league_ppp, pace_scale = recent_level(cur, league_ppp, day)
+    fix = total_fix(conn, season)                   # points per game, both teams
+    if fix:
+        pace_now = float(cur.poss.mean()) * pace_scale if len(cur) else 100.0
+        league_ppp += fix / (2 * pace_now)          # spread over both teams' possessions
     all_games = pd.read_sql_query(
         "SELECT game_id, season_id, game_date, home_team_id, away_team_id FROM games WHERE season_type = 'regular'",
         conn)
     sched = GM._sched_lookup(S.team_schedule(all_games))
     ctx = GM.Context(est, cal["schedule"], sched, cal["lead_effect"], league_ppp, cal["form_sd"], cal["pace_sd"],
-                     cal.get("strength_scale", 1.0))
+                     cal.get("strength_scale", 1.0), pace_scale)
 
     ratings = {p["player_id"]: (p["offense"]["value"], p["defense"]["value"], p["poss"] + p.get("poss_prev", 0))
                for p in (ratings_payload or {}).get("players", [])}
@@ -182,6 +232,8 @@ def build(conn, season: str, games: list, proj: dict, ratings_payload: dict) -> 
                            for k, v in cal["team_rate_fits"].items()},
             "league": {k: round(v, 4) for k, v in est["league"].items()},
             "league_ppp": league_ppp,
+            "level": {"recent_days": RECENT_DAYS, "recent_weight": RECENT_WEIGHT, "pace_scale": round(pace_scale, 4),
+                      "total_fix": round(fix, 2)},
         },
     }
 
