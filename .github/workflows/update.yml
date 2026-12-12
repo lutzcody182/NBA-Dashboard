@@ -53,15 +53,27 @@ jobs:
       - name: Install Python packages
         run: pip install -r requirements.txt
 
+      # A network hiccup must never look like "no database yet": on Dec 11, 2026 one did, and that run saved a new,
+      # nearly empty database over the real one. So: try 3 times, and start fresh only when no saved copy exists.
       - name: Download the database
         run: |
           mkdir -p db
-          if gh release download data-store --pattern nba.sqlite.gz --dir db --clobber; then
-            gunzip -f db/nba.sqlite.gz
-            echo "Database restored."
-          else
-            echo "No saved database yet; starting a new one."
+          for try in 1 2 3; do
+            if gh release download data-store --pattern nba.sqlite.gz --dir db --clobber; then
+              gunzip -f db/nba.sqlite.gz
+              stat -c %s db/nba.sqlite > db/restored_size
+              echo "Database restored."
+              exit 0
+            fi
+            rm -f db/nba.sqlite.gz
+            sleep 15
+          done
+          assets=$(gh release view data-store --json assets -q '.assets[].name') || {
+            echo "Could not download the database or reach the release; stopping so the saved copy is kept."; exit 1; }
+          if echo "$assets" | grep -qx nba.sqlite.gz; then
+            echo "The saved database exists but would not download; stopping so it is not replaced."; exit 1
           fi
+          echo "No saved database yet; starting a new one."
 
       - name: Load past seasons (first-time setup)
         if: github.event_name == 'workflow_dispatch' && inputs.job == 'setup-history'
@@ -82,6 +94,10 @@ jobs:
               gh release create data-store --title "Data store" \
                 --notes "Database used by the dashboard. Replaced automatically on every run." --latest=false
             python -c "import sqlite3; c = sqlite3.connect('db/nba.sqlite'); c.execute('VACUUM'); c.close()"
+            # second safety net: never save a database less than half the size of the one this run started from
+            if [ -f db/restored_size ] && [ "$(stat -c %s db/nba.sqlite)" -lt "$(( $(cat db/restored_size) / 2 ))" ]; then
+              echo "The database shrank by more than half during this run; not saving it."; exit 1
+            fi
             gzip -kf db/nba.sqlite
             gh release upload data-store db/nba.sqlite.gz --clobber
           fi
