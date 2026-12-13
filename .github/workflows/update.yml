@@ -75,6 +75,23 @@ jobs:
           fi
           echo "No saved database yet; starting a new one."
 
+      # One-time repair after the Dec 11, 2026 wipe: if the saved database has lost the past seasons and the
+      # db-restore branch holds the Dec 11 copy (in pieces), put that copy back. Does nothing once they're back.
+      - name: Put back the Dec 11 database if the past seasons are missing
+        run: |
+          past=$(python -c "import sqlite3; print(sqlite3.connect('db/nba.sqlite').execute(\"SELECT COUNT(*) FROM games WHERE season_id = '2025-26' AND status = 'final'\").fetchone()[0])" 2>/dev/null || echo 0)
+          if [ "$past" -ge 1000 ]; then echo "Past seasons are there; nothing to restore."; exit 0; fi
+          if ! git fetch --depth 1 origin db-restore; then echo "No db-restore branch; nothing to restore."; exit 0; fi
+          rm -f restore.xz
+          for f in $(git ls-tree --name-only FETCH_HEAD | grep '^nba.sqlite.xz.part-' | sort); do
+            git cat-file blob "FETCH_HEAD:$f" >> restore.xz
+          done
+          echo "$(git cat-file blob FETCH_HEAD:sha256.txt | tr -d '[:space:]')  restore.xz" | sha256sum -c -
+          xz -d -c restore.xz > db/nba.sqlite
+          rm -f restore.xz
+          stat -c %s db/nba.sqlite > db/restored_size
+          echo "Restored the Dec 11 database."
+
       - name: Load past seasons (first-time setup)
         if: github.event_name == 'workflow_dispatch' && inputs.job == 'setup-history'
         run: python -m pipeline.run setup
