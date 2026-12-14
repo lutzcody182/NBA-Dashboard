@@ -302,6 +302,7 @@ CREATE TABLE game_projections (
     ot_prob       REAL,
     blowout_prob  REAL,                      -- margin >= 20
     inputs_path   TEXT,                      -- data/snapshots/... JSON of inputs
+    total_raw     REAL,                      -- total before the totals recalibration
     PRIMARY KEY (run_id, game_id)
 );
 
