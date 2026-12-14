@@ -446,10 +446,10 @@ def save_pregame_snapshot(conn, proj: dict, sims: dict = None) -> None:
         conn.execute(
             """INSERT OR REPLACE INTO game_projections (run_id, game_id, n_sims, home_win_prob, home_pts_mean,
                    away_pts_mean, spread_mean, total_mean, total_p10, total_p90, possessions_mean, ot_prob,
-                   inputs_path) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)""",
+                   inputs_path, total_raw) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)""",
             (run_id, g["game_id"], g["n_sims"], g["home_win"], g["home_pts"], g["away_pts"], g["margin"],
              g["total"], g["total_q"]["0.1"], g["total_q"]["0.9"], g["inputs"].get("pace"), g["overtime"],
-             json.dumps(g["inputs"])))
+             json.dumps(g["inputs"]), g.get("total_raw", g["total"])))
         for t in g["teams"].values():
             for p in t["players"]:
                 player_stats[(g["game_id"], p["player_id"])] = p
