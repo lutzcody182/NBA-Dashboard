@@ -61,15 +61,27 @@ def _histogram(values) -> list:
 
 # League level leans toward recent games (since Dec 11, 2026). Scoring and pace drift during a season (2026-27:
 # about 102.6 possessions a team-game in October, 98 since), and the season-long average lags. Replaying 2024-25,
-# 2025-26 and 2026-27 game by game, half season / half last-30-days plus half of the last 100 games' average total
-# miss lowered the typical totals miss in all three seasons, and took 2026-27's from about 2 points too high to
-# about 1. Spreads are unchanged: both teams move together.
+# 2025-26 and 2026-27 game by game, half season / half last-30-days lowered the typical totals miss.
 RECENT_DAYS = 30
 RECENT_WEIGHT = 0.5
 RECENT_MIN_TEAM_GAMES = 150
-TOTAL_FIX_GAMES = 100
-TOTAL_FIX_SHARE = 0.5
-TOTAL_FIX_MIN_GAMES = 50
+
+# Totals recalibration (since Dec 14, 2026; replaces the Dec 11 "half the recent miss" fix, which it includes).
+# In 2026-27 projected totals were too spread out: games projected 10 points above average finished only about
+# 5-7 above. Each game's total is moved by half the average miss of the last 150 games, and pulled toward the
+# average by half of the spread error those games show, trusted only as far as 150 games of evidence allow.
+# Replayed game by game (each game fixed using earlier games only): 2026-27 live projections 18.8 -> 18.4 points
+# typical miss; 2026-27 replay 17.6 -> 17.5; 2024-25 19.06 -> 19.00; 2025-26 18.08 -> 18.10 (seasons where the
+# spread was already right barely move). Win chances and spreads are unchanged: both teams move together.
+TOTAL_CAL_GAMES = 150
+TOTAL_CAL_MIN_GAMES = 60
+TOTAL_LEVEL_SHARE = 0.5
+TOTAL_SLOPE_SHARE = 0.5
+TOTAL_SLOPE_PRIOR = 150          # games' worth of belief that the spread is right
+TOTAL_SLOPE_RANGE = (0.4, 1.1)
+# Runs from Dec 13, 2026 01:00 UTC until this change had the old fix (about -2.75) built into total_mean and
+# no total_raw column, so it is added back to recover the raw total.
+OLD_FIX_FROM, OLD_FIX = "2026-12-13T01:00:00Z", 2.75
 
 
 def recent_level(cur: pd.DataFrame, league_ppp: float, day: str):
@@ -85,22 +97,38 @@ def recent_level(cur: pd.DataFrame, league_ppp: float, day: str):
     return (1 - RECENT_WEIGHT) * league_ppp + RECENT_WEIGHT * rpp, ((1 - RECENT_WEIGHT) * pace + RECENT_WEIGHT * rpace) / pace
 
 
-def total_fix(conn, season: str) -> float:
-    """Half the average miss on totals (actual - projected) over the last TOTAL_FIX_GAMES finished games, from
-    each game's last projection before tip-off; 0 when there are too few."""
+def total_calibration(conn, season: str):
+    """How to adjust raw projected totals, from the last TOTAL_CAL_GAMES finished games (each game's last
+    projection before tip-off against the final score). None when there are too few games."""
     try:
         rows = conn.execute(
-            """SELECT g.home_score + g.away_score - p.total_mean
+            """SELECT COALESCE(p.total_raw, p.total_mean + CASE WHEN r.started_at >= ? THEN ? ELSE 0 END),
+                      g.home_score + g.away_score
                FROM game_projections p JOIN model_runs r ON r.run_id = p.run_id JOIN games g ON g.game_id = p.game_id
                WHERE g.season_id = ? AND g.status = 'final' AND g.home_score IS NOT NULL AND r.started_at < g.tip_utc
                  AND r.started_at = (SELECT MAX(r2.started_at) FROM game_projections p2
                                      JOIN model_runs r2 ON r2.run_id = p2.run_id
                                      WHERE p2.game_id = g.game_id AND r2.started_at < g.tip_utc)
-               ORDER BY g.tip_utc DESC LIMIT ?""", (season, TOTAL_FIX_GAMES)).fetchall()
+               ORDER BY g.tip_utc DESC LIMIT ?""", (OLD_FIX_FROM, OLD_FIX, season, TOTAL_CAL_GAMES)).fetchall()
     except Exception:
-        return 0.0
-    miss = [r[0] for r in rows if r[0] is not None]
-    return TOTAL_FIX_SHARE * float(np.mean(miss)) if len(miss) >= TOTAL_FIX_MIN_GAMES else 0.0
+        return None
+    rows = [(float(a), float(b)) for a, b in rows if a is not None and b is not None]
+    if len(rows) < TOTAL_CAL_MIN_GAMES:
+        return None
+    p, y = np.array(rows).T
+    x = p - p.mean()
+    fit = float((x * (y - y.mean())).sum() / (x ** 2).sum()) if (x ** 2).sum() > 0 else 1.0
+    n = len(rows)
+    slope = 1 + (fit - 1) * n / (n + TOTAL_SLOPE_PRIOR)
+    slope = float(np.clip(1 + TOTAL_SLOPE_SHARE * (slope - 1), *TOTAL_SLOPE_RANGE))
+    return {"games": n, "level": round(TOTAL_LEVEL_SHARE * float((y - p).mean()), 3), "slope": round(slope, 4),
+            "slope_fit": round(fit, 4), "center": round(float(p.mean()), 2)}
+
+
+def calibrated_total(raw: float, tcal) -> float:
+    if not tcal:
+        return raw
+    return raw + tcal["level"] + (tcal["slope"] - 1) * (raw - tcal["center"])
 
 
 def build(conn, season: str, games: list, proj: dict, ratings_payload: dict) -> dict:
@@ -117,10 +145,7 @@ def build(conn, season: str, games: list, proj: dict, ratings_payload: dict) -> 
     league_ppp = float(cur.pts.sum() / cur.poss.sum()) if len(cur) >= 60 else float(prev_tg.pts.sum() / prev_tg.poss.sum())
     day = min(g["game_date"] for g in games)
     league_ppp, pace_scale = recent_level(cur, league_ppp, day)
-    fix = total_fix(conn, season)                   # points per game, both teams
-    if fix:
-        pace_now = float(cur.poss.mean()) * pace_scale if len(cur) else 100.0
-        league_ppp += fix / (2 * pace_now)          # spread over both teams' possessions
+    tcal = total_calibration(conn, season)
     all_games = pd.read_sql_query(
         "SELECT game_id, season_id, game_date, home_team_id, away_team_id FROM games WHERE season_type = 'regular'",
         conn)
@@ -204,8 +229,20 @@ def build(conn, season: str, games: list, proj: dict, ratings_payload: dict) -> 
                 "shot_quality": {k: round(v, 4) for k, v in sq[t]["off"].items()},
                 "players": players,
             }
+        # Totals recalibration: both teams move by half, so spreads and win chances stay put. Player points
+        # above keep the simulation's own team points (they showed no bias, so they are not moved).
+        raw_total = res["total_mean"]
+        delta = calibrated_total(raw_total, tcal) - raw_total
+        res["home_pts_mean"] += delta / 2
+        res["away_pts_mean"] += delta / 2
+        res["total_mean"] += delta
+        res["total_q"] = {k: v + delta for k, v in res["total_q"].items()}
+        res["h1"]["total_mean"] += delta / 2                # about half the points come in the first half
+        for t in (h, a):
+            team_out[str(t)]["pts"] = round(team_out[str(t)]["pts"] + delta / 2, 1)
         out.append({
             "game_id": g["game_id"], "game_date": g["game_date"], "tip_utc": g.get("tip_utc"),
+            "total_raw": round(raw_total, 1), "total_adjust": round(delta, 2),
             "home_team_id": h, "away_team_id": a,
             "home_win": round(res["home_win"], 4), "margin": round(res["margin_mean"], 1),
             "total": round(res["total_mean"], 1), "home_pts": round(res["home_pts_mean"], 1),
@@ -232,8 +269,8 @@ def build(conn, season: str, games: list, proj: dict, ratings_payload: dict) -> 
                            for k, v in cal["team_rate_fits"].items()},
             "league": {k: round(v, 4) for k, v in est["league"].items()},
             "league_ppp": league_ppp,
-            "level": {"recent_days": RECENT_DAYS, "recent_weight": RECENT_WEIGHT, "pace_scale": round(pace_scale, 4),
-                      "total_fix": round(fix, 2)},
+            "level": {"recent_days": RECENT_DAYS, "recent_weight": RECENT_WEIGHT, "pace_scale": round(pace_scale, 4)},
+            "total_calibration": tcal,
         },
     }
 
