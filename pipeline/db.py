@@ -9,7 +9,7 @@ from pathlib import Path
 from . import config
 from .util import utc_now_iso
 
-SCHEMA_VERSION = 4
+SCHEMA_VERSION = 5
 
 _STINT_STATS = (
     "fga", "fgm", "fg3a", "fg3m", "fta", "ftm", "oreb", "dreb", "tov", "pf", "ast", "stl", "blk",
@@ -166,6 +166,9 @@ MIGRATIONS[4] = """
 ADDED_COLUMNS = {
     2: [
         ("team_game_stats", "poss_source", "TEXT"),
+    ],
+    5: [
+        ("game_projections", "total_raw", "REAL"),     # the simulation's total before the totals recalibration
     ],
 }
 
