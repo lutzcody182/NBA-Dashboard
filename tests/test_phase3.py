@@ -260,8 +260,8 @@ def test_estimates_relevel_last_season():
     assert abs(new - 0.40) < 1e-9          # an average team stays at this season's league level
 
 
-def test_recent_level_and_total_fix():
-    """League level leans toward the last 30 days; the totals fix is half the recent average miss."""
+def test_recent_level_and_total_calibration():
+    """League level leans toward the last 30 days; totals move by half the recent miss and toward the average."""
     import sqlite3
     import pandas as pd
     from pipeline.models import game_sims as GS
@@ -274,14 +274,34 @@ def test_recent_level_and_total_fix():
     assert ppp < season_ppp and abs(ppp - (0.5 * season_ppp + 0.5 * 105 / 96)) < 1e-9
     assert scale < 1 and abs(scale - (0.5 * cur.poss.mean() + 0.5 * 96) / cur.poss.mean()) < 1e-9
     assert GS.recent_level(cur.head(50), season_ppp, "2026-12-11") == (season_ppp, 1.0)
+    import numpy as np
     c = sqlite3.connect(":memory:")
     c.executescript("""
         CREATE TABLE games (game_id TEXT, season_id TEXT, status TEXT, home_score INT, away_score INT, tip_utc TEXT);
         CREATE TABLE model_runs (run_id INT, started_at TEXT);
-        CREATE TABLE game_projections (run_id INT, game_id TEXT, total_mean REAL);""")
-    for i in range(60):
-        c.execute("INSERT INTO games VALUES (?, '2026-27', 'final', 110, 110, ?)", (f"g{i}", f"2026-12-01T{i % 24:02d}:00:00Z"))
+        CREATE TABLE game_projections (run_id INT, game_id TEXT, total_mean REAL, total_raw REAL);""")
+    # 150 games: projected 216..236 (raw), finished at 220 + half the projected gap from 226, minus 6 on average
+    for i in range(150):
+        raw = 216.0 + 20.0 * (i % 11) / 10
+        actual = 220 + 0.5 * (raw - 226)
+        c.execute("INSERT INTO games VALUES (?, '2026-27', 'final', ?, ?, ?)",
+                  (f"g{i}", actual / 2, actual / 2, f"2026-12-01T{i % 24:02d}:{i % 60:02d}:00Z"))
         c.execute("INSERT INTO model_runs VALUES (?, '2026-11-30T00:00:00Z')", (i,))
-        c.execute("INSERT INTO game_projections VALUES (?, ?, 226.0)", (i, f"g{i}"))
-    assert abs(GS.total_fix(c, "2026-27") - (-3.0)) < 1e-9          # half of the 6-point miss
-    assert GS.total_fix(c, "2025-26") == 0.0
+        c.execute("INSERT INTO game_projections VALUES (?, ?, ?, ?)", (i, f"g{i}", raw - 99, raw))   # total_raw wins
+    tc = GS.total_calibration(c, "2026-27")
+    assert tc["games"] == 150 and abs(tc["slope_fit"] - 0.5) < 1e-9
+    raws = np.array([216.0 + 20.0 * (i % 11) / 10 for i in range(150)])
+    miss = (220 + 0.5 * (raws - 226)) - raws
+    assert abs(tc["level"] - 0.5 * miss.mean()) < 1e-3               # half the average miss
+    assert abs(tc["slope"] - (1 - 0.5 * 0.5 * 150 / 300)) < 1e-9     # halfway, trusted as 150 games of 300
+    c0 = tc["center"]
+    assert abs(GS.calibrated_total(c0, tc) - (c0 + tc["level"])) < 1e-9   # at the center: level only
+    assert GS.calibrated_total(236.0, tc) < 236.0 - 3.0 - 1           # high totals pulled toward the average
+    assert GS.calibrated_total(226.0, None) == 226.0
+    assert GS.total_calibration(c, "2025-26") is None
+    # old runs without total_raw: the Dec 13 fix is added back only for runs after it started
+    c.execute("UPDATE game_projections SET total_raw = NULL, total_mean = 226.0")
+    c.execute("UPDATE model_runs SET started_at = '2026-12-13T05:00:00Z' WHERE run_id < 75")
+    c.execute("UPDATE games SET tip_utc = '2026-12-14T00:00:00Z'")
+    tc = GS.total_calibration(c, "2026-27")
+    assert abs(tc["center"] - (226.0 + GS.OLD_FIX / 2)) < 0.01
