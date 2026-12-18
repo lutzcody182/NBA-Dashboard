@@ -330,3 +330,19 @@ CREATE TABLE data_freshness (
     status        TEXT NOT NULL CHECK (status IN ('ok','stale','failed')),
     detail        TEXT
 );
+
+-- ESPN's betting line (DraftKings) for upcoming games, saved each time it changes.
+CREATE TABLE IF NOT EXISTS espn_lines (
+    game_id          TEXT NOT NULL,
+    fetched_at       TEXT NOT NULL,
+    provider         TEXT,
+    home_spread      REAL,               -- home team's spread: -4.5 = home favored by 4.5
+    total            REAL,
+    home_ml          INTEGER,            -- American odds
+    away_ml          INTEGER,
+    open_home_spread REAL,
+    open_total       REAL,
+    open_home_ml     INTEGER,
+    open_away_ml     INTEGER,
+    PRIMARY KEY (game_id, fetched_at)
+);
