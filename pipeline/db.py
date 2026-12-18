@@ -9,7 +9,7 @@ from pathlib import Path
 from . import config
 from .util import utc_now_iso
 
-SCHEMA_VERSION = 5
+SCHEMA_VERSION = 6
 
 _STINT_STATS = (
     "fga", "fgm", "fg3a", "fg3m", "fta", "ftm", "oreb", "dreb", "tov", "pf", "ast", "stl", "blk",
@@ -159,6 +159,24 @@ MIGRATIONS[4] = """
         margin      INTEGER,              -- offense's lead at the start
         PRIMARY KEY (game_id, n)
     ) WITHOUT ROWID;
+"""
+
+MIGRATIONS[6] = """
+    -- ESPN's betting line (DraftKings) for upcoming games, saved each time it changes (since Dec 18, 2026).
+    CREATE TABLE IF NOT EXISTS espn_lines (
+        game_id          TEXT NOT NULL,
+        fetched_at       TEXT NOT NULL,
+        provider         TEXT,
+        home_spread      REAL,               -- home team's spread: -4.5 = home favored by 4.5
+        total            REAL,
+        home_ml          INTEGER,            -- American odds
+        away_ml          INTEGER,
+        open_home_spread REAL,
+        open_total       REAL,
+        open_home_ml     INTEGER,
+        open_away_ml     INTEGER,
+        PRIMARY KEY (game_id, fetched_at)
+    );
 """
 
 # Columns added to existing tables (ALTER TABLE cannot run inside executescript safely
