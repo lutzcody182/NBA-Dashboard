@@ -370,6 +370,12 @@ def export_phase2(conn, out_dir: Path, season: str, prev: str, team_tables: dict
     try:
         from ..models import game_sims
         sims = game_sims.build(conn, season, games, proj, rated.get(season))
+        try:   # ESPN's line next to each projection, and why they differ
+            from .market import enrich as add_market
+            out["market"] = add_market(conn, season, sims, proj, rated.get(season))
+        except Exception as exc:
+            log.exception("Betting line notes failed")
+            out["errors"].append(f"betting lines: {exc}")
         _write(out_dir / "sims.json", sims)
         out["files"].append("sims.json")
         try:
