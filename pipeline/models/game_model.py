@@ -160,7 +160,10 @@ class RosterHistory:
         """Ratings of the floor the team rates were built on (this season so far plus a share of last)."""
         cur = self.pg[(self.pg.season_id == self.season) & (self.pg.team_id == team) & (self.pg.game_date < day)]
         prv = self.pg[(self.pg.season_id == self.prev) & (self.pg.team_id == team)]
-        n_c, n_p = cur.game_id.nunique(), prv.game_id.nunique() * PREV_COMPOSITION_WEIGHT
+        n_c = cur.game_id.nunique()
+        # last season's lineup mix fades on the same schedule as the team rates (team_rates.prev_fade)
+        fade = min(1.0, TR.PREV_FADE_GAMES / n_c) if n_c else 1.0
+        n_p = prv.game_id.nunique() * PREV_COMPOSITION_WEIGHT * fade
         parts = []
         for frame, n in ((cur, n_c), (prv, n_p)):
             if n:
