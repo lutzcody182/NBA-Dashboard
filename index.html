@@ -178,6 +178,16 @@ td.name small { color: var(--muted); margin-left: 6px; }
 .winbar b { background: var(--accent); }
 .simline { display: flex; justify-content: space-between; flex-wrap: wrap; gap: 4px 12px; font-size: 13px; color: var(--muted); margin-top: 5px; }
 .simline strong { color: var(--text); font-weight: 600; font-variant-numeric: tabular-nums; }
+.mkt { margin-top: 8px; padding: 7px 10px; border: 1px solid var(--line); border-radius: 6px; font-size: 13px; color: var(--muted); }
+.mkt .mrow { display: flex; flex-wrap: wrap; gap: 4px 14px; align-items: baseline; }
+.mkt strong { color: var(--text); font-weight: 600; font-variant-numeric: tabular-nums; }
+.mkt .mgap { font-variant-numeric: tabular-nums; padding: 0 6px; border-radius: 3px; border: 1px solid var(--line); }
+.mkt .mgap.wide { color: var(--accent); border-color: rgba(224,123,57,.45); }
+.mkt details { margin-top: 6px; }
+.mkt details summary { cursor: pointer; color: var(--text); }
+.mkt ul { margin: 6px 0 2px 18px; padding: 0; }
+.mkt li { margin: 3px 0; line-height: 1.4; }
+.mkt .fine { margin: 6px 0 0; font-size: 12px; }
 .simpanel { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); gap: 4px 18px; padding: 2px 14px 14px; }
 .simpanel h4 { margin: 10px 0 6px; font: 600 15px var(--cond); }
 .simpanel .meta { color: var(--muted); font-size: 12px; margin: 4px 0 6px; }
@@ -981,7 +991,38 @@ function simStrip(g) {
   const ph = s.home_win, pa = 1 - ph;
   return `<div class="simstrip" title="${s.n_sims.toLocaleString()} simulated games">
     <div class="winbar" role="img" aria-label="${abbr(g.away_team_id)} ${Math.round(100 * pa)}%, ${abbr(g.home_team_id)} ${Math.round(100 * ph)}%"><i style="width:${100 * pa}%"></i><b style="width:${100 * ph}%"></b></div>
-    <div class="simline"><span><strong>${abbr(g.away_team_id)} ${Math.round(100 * pa)}%</strong></span><span>Projected <strong>${fmt(s.away_pts, 0)}–${fmt(s.home_pts, 0)}</strong>, ${esc(spreadText(s))}, total <strong>${fmt(s.total, 1)}</strong></span><span><strong>${Math.round(100 * ph)}% ${abbr(g.home_team_id)}</strong></span></div></div>`;
+    <div class="simline"><span><strong>${abbr(g.away_team_id)} ${Math.round(100 * pa)}%</strong></span><span>Projected <strong>${fmt(s.away_pts, 0)}–${fmt(s.home_pts, 0)}</strong>, ${esc(spreadText(s))}, total <strong>${fmt(s.total, 1)}</strong></span><span><strong>${Math.round(100 * ph)}% ${abbr(g.home_team_id)}</strong></span></div>${marketBox(g, s)}</div>`;
+}
+// ESPN's betting line next to the projection, the gap, and why they differ (since Dec 18, 2026)
+function lineText(hs, g) {
+  if (hs == null) return "—";
+  if (Math.abs(hs) < 0.25) return "Pick'em";
+  return hs < 0 ? `${abbr(g.home_team_id)} ${fmt(hs, 1)}` : `${abbr(g.away_team_id)} -${fmt(hs, 1)}`;
+}
+function mlText(v) { return v == null ? "—" : (v > 0 ? `+${v}` : `${v}`); }
+function marketRecordText() {
+  const r = S.sims?.market_record; if (!r?.spread) return "";
+  const sp = r.spread, to = r.total;
+  const span = r.first && r.last ? ` (${fmtDay(r.first)} to ${fmtDay(r.last)}, ${r.games} games)` : ` (${r.games} games)`;
+  return `<p class="fine">Track record${span}: the model's spreads missed the final margin by ${fmt(sp.model_miss, 1)} points on average, the line's by ${fmt(sp.line_miss, 1)}. When they were ${fmt(sp.gap_at, 0)}+ points apart, the line was closer ${sp.gap_line_closer} times and the model ${sp.gap_model_closer}.${to ? ` Totals: model ${fmt(to.model_miss, 1)}, line ${fmt(to.line_miss, 1)}; ${fmt(to.gap_at, 0)}+ apart, line closer ${to.gap_line_closer}, model ${to.gap_model_closer}.` : ""} So a gap more often means the model is missing something than that the line is wrong. Not betting advice.</p>`;
+}
+function marketBox(g, s) {
+  const m = s.market; if (!m) return "";
+  const v = s.vs_market ?? {};
+  const hm = abbr(g.home_team_id), aw = abbr(g.away_team_id);
+  const gm = v.margin, gt = v.total;
+  const marginGap = gm == null ? "" : Math.abs(gm) < 0.25 ? "spread: same as the line"
+    : `model ${fmt(Math.abs(gm), 1)} pts more on ${gm > 0 ? hm : aw}`;
+  const totalGap = gt == null ? "" : Math.abs(gt) < 0.25 ? "total: same" : `total ${fmt(Math.abs(gt), 1)} ${gt > 0 ? "higher" : "lower"}`;
+  const big = (gm != null && Math.abs(gm) >= 3) || (gt != null && Math.abs(gt) >= 4);
+  const winTxt = m.home_win != null ? ` · line's win chance ${aw} ${Math.round(100 * (1 - m.home_win))}%, ${hm} ${Math.round(100 * m.home_win)}% (moneyline ${mlText(m.away_ml)} / ${mlText(m.home_ml)})` : "";
+  const why = (s.why ?? []).map((w) => `<li>${esc(w.text)}</li>`).join("");
+  const asOf = m.fetched_at ? ` as of ${new Date(m.fetched_at).toLocaleTimeString("en-US", { timeZone: ET_TZ, hour: "numeric", minute: "2-digit" })} ET` : "";
+  return `<div class="mkt"><div class="mrow"><span>ESPN line (${esc(m.provider ?? "sportsbook")}): <strong>${esc(lineText(m.home_spread, g))}</strong>, total <strong>${fmt(m.total, 1)}</strong></span>
+    <span>Model: <strong>${esc(spreadText(s))}</strong>, <strong>${fmt(s.total, 1)}</strong></span>
+    ${marginGap || totalGap ? `<span class="mgap ${big ? "wide" : ""}">${esc([marginGap, totalGap].filter(Boolean).join(", "))}</span>` : ""}</div>
+    <details><summary>Why the model and the line differ</summary><ul>${why || "<li>No notes for this game.</li>"}</ul>
+    <p class="fine">Line${asOf}${m.open_home_spread != null ? `; opened ${esc(lineText(m.open_home_spread, g))}, total ${fmt(m.open_total, 1)}` : ""}${winTxt}.</p>${marketRecordText()}</details></div>`;
 }
 function histSvg(s) {
   const edges = S.sims.hist_edges, h = s.margin_hist, W = 400, H = 120, top = 8, base = 96;
