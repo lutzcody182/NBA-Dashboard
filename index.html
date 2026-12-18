@@ -178,6 +178,9 @@ td.name small { color: var(--muted); margin-left: 6px; }
 .winbar b { background: var(--accent); }
 .simline { display: flex; justify-content: space-between; flex-wrap: wrap; gap: 4px 12px; font-size: 13px; color: var(--muted); margin-top: 5px; }
 .simline strong { color: var(--text); font-weight: 600; font-variant-numeric: tabular-nums; }
+.dtypes { display: grid; grid-template-columns: 1fr 1fr; gap: 6px 14px; padding: 8px 14px 10px; font-size: 12.5px; color: var(--muted); border-top: 1px solid var(--line); }
+.dtypes strong { color: var(--text); font-weight: 600; }
+.dtypes .h { text-align: right; }
 .mkt { margin-top: 8px; padding: 7px 10px; border: 1px solid var(--line); border-radius: 6px; font-size: 13px; color: var(--muted); }
 .mkt .mrow { display: flex; flex-wrap: wrap; gap: 4px 14px; align-items: baseline; }
 .mkt strong { color: var(--text); font-weight: 600; font-variant-numeric: tabular-nums; }
@@ -943,6 +946,7 @@ function renderGames() {
       <div class="game-head"><div class="matchup">${abbr(g.away_team_id)}${g.away_score != null ? ` <span class="num">${g.away_score}</span>` : ""}<span class="at">at</span>${abbr(g.home_team_id)}${g.home_score != null ? ` <span class="num">${g.home_score}</span>` : ""}</div>
       <div class="when ${st.live ? "live" : ""}">${esc(st.text)}${g.season_type === "preseason" ? " (preseason)" : ""}</div></div>
       <table class="cmp"><thead><tr><th>${esc(S.teamById[g.away_team_id]?.name ?? "")} <span class="num">${rec[g.away_team_id] ?? ""}</span></th><th></th><th style="text-align:right">${esc(S.teamById[g.home_team_id]?.name ?? "")} <span class="num">${rec[g.home_team_id] ?? ""}</span></th></tr></thead><tbody>${cmp}</tbody></table>
+      ${defTypes(g)}
       ${simStrip(g)}
       ${rotSummary(g)}
       <div class="game-foot"><span>Ranks out of 30, ${games}</span><span class="foot-btns">${["live", "final"].includes(g.status) ? `<button data-box="${g.game_id}">Box score</button> ` : ""}${S.simByGame[g.game_id] ? `<button data-sim="${g.game_id}" aria-expanded="false">Show simulation</button> ` : ""}<button data-roster="${g.game_id}" aria-expanded="false">${S.projByGame[g.game_id] ? "Show rotations" : "Show rosters"}</button></span></div>
@@ -992,6 +996,17 @@ function simStrip(g) {
   return `<div class="simstrip" title="${s.n_sims.toLocaleString()} simulated games">
     <div class="winbar" role="img" aria-label="${abbr(g.away_team_id)} ${Math.round(100 * pa)}%, ${abbr(g.home_team_id)} ${Math.round(100 * ph)}%"><i style="width:${100 * pa}%"></i><b style="width:${100 * ph}%"></b></div>
     <div class="simline"><span><strong>${abbr(g.away_team_id)} ${Math.round(100 * pa)}%</strong></span><span>Projected <strong>${fmt(s.away_pts, 0)}–${fmt(s.home_pts, 0)}</strong>, ${esc(spreadText(s))}, total <strong>${fmt(s.total, 1)}</strong></span><span><strong>${Math.round(100 * ph)}% ${abbr(g.home_team_id)}</strong></span></div>${marketBox(g, s)}</div>`;
+}
+// Each team's defensive type, from what it allows (since Dec 18, 2026). Context only: tested, it changes no number.
+function defTypes(g) {
+  const dt = S.sims?.defense_types; if (!dt?.teams) return "";
+  const one = (tid, cls) => {
+    const t = dt.teams[tid]; if (!t) return `<div class="${cls}"></div>`;
+    const tr = t.traits?.length ? ` It ${t.traits.map(esc).join(" and ")}.` : "";
+    return `<div class="${cls}" title="${esc(t.label)}: ${esc(t.desc)}">${abbr(tid)} defense: <strong>${esc(t.label)}</strong>. ${esc(t.desc.charAt(0).toUpperCase() + t.desc.slice(1))}.${tr}</div>`;
+  };
+  const src = dt.season !== S.meta.season ? ` (from ${esc(dt.season)} until teams have 10 games)` : "";
+  return `<div class="dtypes" title="From what each defense allows: shot locations, turnovers forced, fouls. Context only${src}.">${one(g.away_team_id, "a")}${one(g.home_team_id, "h")}</div>`;
 }
 // ESPN's betting line next to the projection, the gap, and why they differ (since Dec 18, 2026)
 function lineText(hs, g) {
