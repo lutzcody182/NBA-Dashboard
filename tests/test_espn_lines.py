@@ -57,11 +57,12 @@ def test_explain_parts_and_flags():
     form = {1: (2.0, 9.0, 20), 2: (0.0, 1.0, 20)}
     proj = {"teams": {"1": {"players": [
         {"player_id": 10, "name": "Star Guy", "status": "questionable", "min_if_plays": 34, "appear": {"p": 0.5}},
-        {"player_id": 11, "name": "Big Out", "status": "out", "min_if_plays": 30}]}, "2": {"players": []}}}
+        {"player_id": 11, "name": "Big Out", "status": "out", "min": 0, "min_if_plays": None}]}, "2": {"players": []}}}
     ratings = {10: (4.0, 1.0, 3000), 11: (3.0, 1.0, 3000)}
-    why = M.explain(g, line, form, proj, ratings, (0.0, 0.0), 1.5, {1: "HOM", 2: "AWY"})
+    why = M.explain(g, line, form, proj, ratings, (0.0, 0.0), 1.5, {1: "HOM", 2: "AWY"}, mpg={11: 30.0})
     kinds = [w["kind"] for w in why]
     assert kinds[0] == "parts" and "team matchup HOM by 1.0" in why[0]["text"]   # 2 - 2 (home) + 1 (roster)
+    assert any("Big Out (~3.8 pts)" in w["text"] for w in why)     # usual 30 min: 1.5 * 4 * 30/48
     assert "status" in kinds and "out" in kinds and "form" in kinds and "move" in kinds and "total" in kinds
     assert any("toward the model" not in w["text"] and "away from the model" in w["text"]
                for w in why if w["kind"] == "move")              # line went from -3.5 to -5.5, model has 2
