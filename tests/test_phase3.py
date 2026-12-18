@@ -305,3 +305,13 @@ def test_recent_level_and_total_calibration():
     c.execute("UPDATE games SET tip_utc = '2026-12-14T00:00:00Z'")
     tc = GS.total_calibration(c, "2026-27")
     assert abs(tc["center"] - (226.0 + GS.OLD_FIX / 2)) < 0.01
+
+
+def test_prev_season_fades():
+    """Last season's weight is full for 15 games a team, then shrinks as 15 / games played."""
+    import pandas as pd
+    from pipeline.models import team_rates as TR
+    mk = lambda n: pd.DataFrame({"team_id": [t for t in range(30) for _ in range(n)]})
+    assert TR.prev_fade(mk(10)) == 1.0 and TR.prev_fade(mk(15)) == 1.0
+    assert abs(TR.prev_fade(mk(30)) - 0.5) < 1e-9 and abs(TR.prev_fade(mk(60)) - 0.25) < 1e-9
+    assert TR.prev_fade(pd.DataFrame({"team_id": []})) == 1.0
