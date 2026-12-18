@@ -64,6 +64,18 @@ def run_injuries(conn) -> dict:
         return {"status": "error", "error": str(exc)}
 
 
+def run_espn_lines(conn) -> dict:
+    """ESPN's betting line for today's and tomorrow's games, shown next to the projections."""
+    from .providers.espn_lines import fetch
+    try:
+        res = fetch(conn)
+        db.mark_attempt(conn, "espn_lines", True, json.dumps(res)[:400])
+        return res
+    except Exception as exc:  # the page keeps the last line it saved
+        db.mark_attempt(conn, "espn_lines", False, str(exc)[:400])
+        return {"status": "error", "error": str(exc)}
+
+
 def main(argv=None) -> int:
     logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(message)s")
     parser = argparse.ArgumentParser(prog="pipeline")
@@ -117,6 +129,7 @@ def main(argv=None) -> int:
         except Exception as exc:
             result["overrides"] = {"error": str(exc)}
         result["injuries"] = run_injuries(conn)
+        result["espn_lines"] = run_espn_lines(conn)
     if args.cmd in ("update", "setup"):
         from .diagnostics import probe
         result["sources"] = probe()
