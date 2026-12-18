@@ -96,14 +96,16 @@ def _by(margin, home, away) -> str:
     return f"{home if margin > 0 else away} by {abs(margin):.1f}"
 
 
-def player_worth(p, ratings, repl, scale, pace) -> float:
-    """About how many points of margin a player is worth tonight, against a typical backup."""
+def player_worth(p, ratings, repl, scale, pace, mpg=None) -> float:
+    """About how many points of margin a player is worth tonight, against a typical backup.
+
+    Players ruled out have no projected minutes, so their usual minutes this season are used."""
     o, d = ratings.get(p["player_id"], repl)[:2]
-    mins = p.get("min_if_plays") or p.get("min") or 0
+    mins = p.get("min_if_plays") or p.get("min") or (mpg or {}).get(p["player_id"]) or 0
     return float(scale * ((o - repl[0]) + (d - repl[1])) * mins / 48 * pace / 100)
 
 
-def explain(g, line, form, proj_game, ratings, repl, scale, abbr) -> list:
+def explain(g, line, form, proj_game, ratings, repl, scale, abbr, mpg=None) -> list:
     """Plain-language reasons the model's number is where it is, next to the line."""
     h, a = g["home_team_id"], g["away_team_id"]
     H, A = abbr.get(h, str(h)), abbr.get(a, str(a))
@@ -129,15 +131,15 @@ def explain(g, line, form, proj_game, ratings, repl, scale, abbr) -> list:
     for tid, T in ((h, H), (a, A)):
         players = (teams.get(str(tid)) or {}).get("players", [])
         outs = sorted((p for p in players if p.get("status") == "out"),
-                      key=lambda p: -player_worth(p, ratings, repl, scale, pace))
-        big_out = [p for p in outs if player_worth(p, ratings, repl, scale, pace) >= 1.0][:3]
+                      key=lambda p: -player_worth(p, ratings, repl, scale, pace, mpg))
+        big_out = [p for p in outs if player_worth(p, ratings, repl, scale, pace, mpg) >= 1.0][:3]
         if big_out:
-            names = ", ".join(f"{p['name']} (~{player_worth(p, ratings, repl, scale, pace):.1f} pts)" for p in big_out)
+            names = ", ".join(f"{p['name']} (~{player_worth(p, ratings, repl, scale, pace, mpg):.1f} pts)" for p in big_out)
             why.append({"kind": "out", "text": f"{T} is without {names}. These are in the model's number; "
                         "if the news is recent, the line may still be adjusting."})
         for p in players:
             if p.get("status") in UNSETTLED:
-                w = player_worth(p, ratings, repl, scale, pace)
+                w = player_worth(p, ratings, repl, scale, pace, mpg)
                 if w < 0.8:
                     continue
                 pp = (p.get("appear") or {}).get("p")
@@ -261,6 +263,7 @@ def enrich(conn, season: str, sims: dict, proj: dict, ratings_payload: dict) -> 
     ratings = {p["player_id"]: (p["offense"]["value"], p["defense"]["value"], p["poss"] + p.get("poss_prev", 0))
                for p in (ratings_payload or {}).get("players", []) if p.get("offense") and p.get("defense")}
     repl = GM.replacement_value(ratings) if ratings else (0.0, 0.0)
+    mpg = {p["player_id"]: p.get("mpg") for p in (ratings_payload or {}).get("players", []) if p.get("mpg")}
     scale = ((sims.get("model") or {}).get("roster_scale")) or 1.0
     proj_by = {x["game_id"]: x for x in (proj or {}).get("games", [])}
     n = 0
@@ -281,7 +284,7 @@ def enrich(conn, season: str, sims: dict, proj: dict, ratings_payload: dict) -> 
             vs["home_win"] = round(g["home_win"] - mkt["home_win"], 3)
         g["vs_market"] = vs
         try:
-            g["why"] = explain(g, line, form, proj_by.get(g["game_id"]), ratings, repl, scale, abbr)
+            g["why"] = explain(g, line, form, proj_by.get(g["game_id"]), ratings, repl, scale, abbr, mpg)
         except Exception:
             log.exception("Line notes failed for %s", g["game_id"])
             g["why"] = []
