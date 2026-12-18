@@ -376,6 +376,13 @@ def export_phase2(conn, out_dir: Path, season: str, prev: str, team_tables: dict
         except Exception as exc:
             log.exception("Betting line notes failed")
             out["errors"].append(f"betting lines: {exc}")
+        try:   # each team's defensive type, shown on the game cards (context only)
+            from .defense_types import build as defense_types
+            from ..models.game_model import prev_season as _prev
+            sims["defense_types"] = defense_types(conn, season, _prev(season))
+        except Exception as exc:
+            log.exception("Defense types failed")
+            out["errors"].append(f"defense types: {exc}")
         _write(out_dir / "sims.json", sims)
         out["files"].append("sims.json")
         try:
