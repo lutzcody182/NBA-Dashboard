@@ -96,7 +96,26 @@ def _league(df: pd.DataFrame) -> dict:
     return out
 
 
-def estimates(cur: pd.DataFrame, prev: pd.DataFrame, fits: dict, teams, relevel: bool = True) -> dict:
+# Last season fades as this one fills in (since Dec 18, 2026). Each rate's learned weight for last season (w)
+# is an average over early and late points in a season, so by midseason it leans on last year too much: about
+# 25 games in, team rates were 37% this season, 34% last season and 29% league average. Now w is kept in full
+# for each team's first PREV_FADE_GAMES games, then scaled by PREV_FADE_GAMES / games played (half at 30, a
+# quarter at 60). Replayed game by game, the typical margin miss fell in every season tested: 2024-25
+# 14.21 -> 14.07, 2025-26 14.76 -> 14.51, 2026-27 so far 15.18 -> 14.95 points; totals about the same.
+# Dropping last season entirely was worse than this in all three.
+PREV_FADE_GAMES = 15
+
+
+def prev_fade(cur: pd.DataFrame) -> float:
+    """Multiplier on last season's weight, from how many games a team has played this season on average."""
+    if not len(cur):
+        return 1.0
+    per_team = len(cur) / max(1, cur["team_id"].nunique())
+    return float(min(1.0, PREV_FADE_GAMES / per_team)) if per_team > 0 else 1.0
+
+
+def estimates(cur: pd.DataFrame, prev: pd.DataFrame, fits: dict, teams, relevel: bool = True,
+              fade: bool = True) -> dict:
     """Shrunk rates for every team from this season so far (cur) and last season (prev).
 
     Last season's numbers are moved onto this season's league level first (relevel): they
@@ -112,6 +131,7 @@ def estimates(cur: pd.DataFrame, prev: pd.DataFrame, fits: dict, teams, relevel:
         share = len(cur) / 60
         league = {k: share * lc[k] + (1 - share) * lp[k] if not np.isnan(lc[k]) else lp[k] for k in lp}
     lg_prev = _league(prev) if len(prev) else {}
+    fade_k = prev_fade(cur) if fade else 1.0
     out = {}
     for side in ("off", "def"):
         c, p = _side(cur, side), _side(prev, side)
@@ -122,7 +142,7 @@ def estimates(cur: pd.DataFrame, prev: pd.DataFrame, fits: dict, teams, relevel:
             if side == "def" and not on_def:
                 continue
             f = fits[f"{side}:{name}"]
-            k, w, mu = f["k"], f["w"], league[name]
+            k, w, mu = f["k"], f["w"] * fade_k, league[name]
             for t in teams:
                 cm = csum[made].get(t, 0.0)
                 ct = csum[tries].get(t, 0.0)
