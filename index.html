@@ -178,6 +178,11 @@ td.name small { color: var(--muted); margin-left: 6px; }
 .winbar b { background: var(--accent); }
 .simline { display: flex; justify-content: space-between; flex-wrap: wrap; gap: 4px 12px; font-size: 13px; color: var(--muted); margin-top: 5px; }
 .simline strong { color: var(--text); font-weight: 600; font-variant-numeric: tabular-nums; }
+.linerec { margin: 0 0 12px; padding: 9px 12px; border: 1px solid var(--line); border-radius: 6px; font-size: 13px; color: var(--muted); }
+.linerec strong { color: var(--text); font-variant-numeric: tabular-nums; }
+.lres { margin-top: 8px; padding: 7px 10px; border: 1px solid var(--line); border-radius: 6px; font-size: 13px; color: var(--muted); }
+.lres .lrow { display: flex; flex-wrap: wrap; gap: 4px 14px; }
+.lres strong { color: var(--text); font-variant-numeric: tabular-nums; }
 .dtypes { display: grid; grid-template-columns: 1fr 1fr; gap: 6px 14px; padding: 8px 14px 10px; font-size: 12.5px; color: var(--muted); border-top: 1px solid var(--line); }
 .dtypes strong { color: var(--text); font-weight: 600; }
 .dtypes .h { text-align: right; }
@@ -544,6 +549,7 @@ p.sec-sub { color: var(--muted); font-size: 13px; margin: 0 0 10px; max-width: 8
     <h2 id="games-title">Games</h2>
     <p class="sub">Season ratings for both teams, side by side, and each team's projected rotation from the latest official injury report. Opponent-adjusted ratings correct for who each team has played. The bar under each game is 10,000 simulated games: who wins how often, the projected score, spread and total. Open the simulation for the spread of outcomes, what moved it, and player projections.</p>
     <section class="panel spot" id="spotlight" hidden></section>
+    <div class="linerec" id="line-record" hidden></div>
     <div class="games" id="games"></div>
   </section>
 
@@ -928,6 +934,7 @@ function renderGames() {
   const ranks = Object.fromEntries(CMP_ROWS.map(([k, , dir]) => [k, ratingRanks(rows, k, dir === 0 ? 1 : dir)]));
   const rec = S.schedule.records ?? {};
   renderSpotlight(d);
+  renderLineRecord();
   box.innerHTML = d.games.map((g) => {
     const a = byTeam[g.away_team_id], h = byTeam[g.home_team_id];
     const st = statusLine(g);
@@ -948,6 +955,7 @@ function renderGames() {
       <table class="cmp"><thead><tr><th>${esc(S.teamById[g.away_team_id]?.name ?? "")} <span class="num">${rec[g.away_team_id] ?? ""}</span></th><th></th><th style="text-align:right">${esc(S.teamById[g.home_team_id]?.name ?? "")} <span class="num">${rec[g.home_team_id] ?? ""}</span></th></tr></thead><tbody>${cmp}</tbody></table>
       ${defTypes(g)}
       ${simStrip(g)}
+      ${lineResult(g)}
       ${rotSummary(g)}
       <div class="game-foot"><span>Ranks out of 30, ${games}</span><span class="foot-btns">${["live", "final"].includes(g.status) ? `<button data-box="${g.game_id}">Box score</button> ` : ""}${S.simByGame[g.game_id] ? `<button data-sim="${g.game_id}" aria-expanded="false">Show simulation</button> ` : ""}<button data-roster="${g.game_id}" aria-expanded="false">${S.projByGame[g.game_id] ? "Show rotations" : "Show rosters"}</button></span></div>
       <div class="simpanel" id="s-${g.game_id}" hidden></div>
@@ -996,6 +1004,31 @@ function simStrip(g) {
   return `<div class="simstrip" title="${s.n_sims.toLocaleString()} simulated games">
     <div class="winbar" role="img" aria-label="${abbr(g.away_team_id)} ${Math.round(100 * pa)}%, ${abbr(g.home_team_id)} ${Math.round(100 * ph)}%"><i style="width:${100 * pa}%"></i><b style="width:${100 * ph}%"></b></div>
     <div class="simline"><span><strong>${abbr(g.away_team_id)} ${Math.round(100 * pa)}%</strong></span><span>Projected <strong>${fmt(s.away_pts, 0)}–${fmt(s.home_pts, 0)}</strong>, ${esc(spreadText(s))}, total <strong>${fmt(s.total, 1)}</strong></span><span><strong>${Math.round(100 * ph)}% ${abbr(g.home_team_id)}</strong></span></div>${marketBox(g, s)}</div>`;
+}
+// After a game ends: which side of DraftKings' last pregame line the model leaned, and how it went (since Dec 22, 2026).
+function wl(r) { return `${r.won}-${r.lost}${r.push ? `-${r.push}` : ""}`; }
+function renderLineRecord() {
+  const el = $("#line-record"); if (!el) return;
+  const lr = S.sims?.line_results, rec = lr?.record;
+  if (!rec?.all || !(rec.all.spread.won + rec.all.spread.lost)) { el.hidden = true; return; }
+  const part = (r) => `spread <strong>${wl(r.spread)}</strong>, total <strong>${wl(r.total)}</strong>; when 3+ points apart on the spread <strong>${wl(r.spread_big)}</strong>, 4+ on the total <strong>${wl(r.total_big)}</strong>`;
+  el.hidden = false;
+  el.innerHTML = `Model's lean vs DraftKings' closing line, after games end. Last 7 days: ${part(rec.last_7_days)}. Since ${esc(fmtDay(rec.since))}: ${part(rec.all)}. Small samples swing a lot, and anything near 50% is what chance gives. Not betting advice.`;
+}
+function lineResult(g) {
+  if (g.status !== "final") return "";
+  const x = S.sims?.line_results?.games?.[g.game_id]; if (!x) return "";
+  const hm = abbr(g.home_team_id), aw = abbr(g.away_team_id);
+  const word = { won: "✓ right", lost: "✗ wrong", push: "push" };
+  const sp = x.home_spread == null ? "" : (() => {
+    const lineTxt = lineText(x.home_spread, g);
+    if (!x.spread_side) return `Spread ${esc(lineTxt)}: model agreed with the line (no lean).`;
+    const team = x.spread_side === "home" ? hm : aw;
+    return `Spread <strong>${esc(lineTxt)}</strong>: model had ${esc(spreadText({ margin: x.model_margin, home_team_id: g.home_team_id, away_team_id: g.away_team_id }))}, so it leaned <strong>${team}</strong> → <span class="res-${x.spread_result}">${word[x.spread_result]}</span>`;
+  })();
+  const to = x.line_total == null ? "" : (!x.total_side ? `Total ${fmt(x.line_total, 1)}: no lean.`
+    : `Total <strong>${fmt(x.line_total, 1)}</strong>: model ${fmt(x.model_total, 1)}, leaned <strong>${x.total_side}</strong> (final ${x.total}) → <span class="res-${x.total_result}">${word[x.total_result]}</span>`);
+  return `<div class="lres"><div class="lrow"><span>vs ${esc(x.provider ?? "sportsbook")} closing line:</span><span>${sp}</span><span>${to}</span></div></div>`;
 }
 // Each team's defensive type, from what it allows (since Dec 18, 2026). Context only: tested, it changes no number.
 function defTypes(g) {
