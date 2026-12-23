@@ -250,6 +250,78 @@ def market_record(conn, season: str) -> dict:
     return out
 
 
+def _grade(lean: float, actual_vs_line: float) -> str:
+    """'won', 'lost' or 'push' for a lean (+ = home / over) once the game is final."""
+    if abs(actual_vs_line) < 1e-9:
+        return "push"
+    return "won" if (lean > 0) == (actual_vs_line > 0) else "lost"
+
+
+def line_results(conn, season: str, now_utc: str = None, card_days: int = 4) -> dict:
+    """After games end: which side of DraftKings' last pregame line the model leaned, and how that went.
+
+    The model leans to the home side when it projects the home team to do better than the line says
+    (and to the over when its total is above the line's). A lean of under half a point is not graded.
+    Covers finished games with a saved ESPN line (Dec 18, 2026 on). Cards get the last `card_days`
+    days of games; the record covers all of them. Not betting advice.
+    """
+    g = pd.read_sql_query(
+        """SELECT game_id, game_date, tip_utc, home_team_id, away_team_id, home_score, away_score FROM games
+           WHERE season_id = ? AND status = 'final' AND home_score IS NOT NULL""", conn, params=[season])
+    if not len(g):
+        return {}
+    try:
+        e = pd.read_sql_query("SELECT game_id, fetched_at, provider, home_spread, total FROM espn_lines", conn)
+    except Exception:
+        return {}
+    e = e.merge(g[["game_id", "tip_utc"]])
+    e = e[e.fetched_at < e.tip_utc].sort_values("fetched_at").groupby("game_id").tail(1)
+    p = pd.read_sql_query(
+        """SELECT p.game_id, r.started_at, p.spread_mean, p.total_mean FROM game_projections p
+           JOIN model_runs r ON r.run_id = p.run_id""", conn).merge(g[["game_id", "tip_utc"]])
+    p = p[p.started_at < p.tip_utc].sort_values("started_at").groupby("game_id").tail(1)
+    d = g.merge(e.drop(columns="tip_utc")).merge(p[["game_id", "spread_mean", "total_mean"]])
+    if not len(d):
+        return {"games": {}, "record": {}}
+    games = {}
+    for r in d.itertuples():
+        x = {"provider": r.provider, "home_spread": r.home_spread, "line_total": r.total,
+             "model_margin": round(float(r.spread_mean), 1), "model_total": round(float(r.total_mean), 1),
+             "margin": int(r.home_score - r.away_score), "total": int(r.home_score + r.away_score),
+             "game_date": r.game_date}
+        if r.home_spread is not None and not pd.isna(r.home_spread):
+            lean = r.spread_mean - (-r.home_spread)                 # + = model likes home more than the line
+            x["spread_lean"] = round(float(lean), 1)
+            x["spread_side"] = None if abs(lean) < 0.5 else ("home" if lean > 0 else "away")
+            x["spread_result"] = None if x["spread_side"] is None else _grade(lean, x["margin"] + r.home_spread)
+        if r.total is not None and not pd.isna(r.total):
+            lean = r.total_mean - r.total
+            x["total_lean"] = round(float(lean), 1)
+            x["total_side"] = None if abs(lean) < 0.5 else ("over" if lean > 0 else "under")
+            x["total_result"] = None if x["total_side"] is None else _grade(lean, x["total"] - r.total)
+        games[r.game_id] = x
+    G = pd.DataFrame.from_dict(games, orient="index")
+    last_day = G.game_date.max()
+    week = str((pd.Timestamp(last_day) - pd.Timedelta(days=6)).date())
+
+    def tally(df, col, big_col=None, big=None):
+        df = df[df[col].notna()]
+        if big is not None:
+            df = df[df[big_col].abs() >= big]
+        v = df[col].value_counts()
+        return {"won": int(v.get("won", 0)), "lost": int(v.get("lost", 0)), "push": int(v.get("push", 0))}
+
+    record = {}
+    for label, df in (("last_7_days", G[G.game_date >= week]), ("all", G)):
+        record[label] = {"spread": tally(df, "spread_result"), "total": tally(df, "total_result"),
+                         "spread_big": tally(df, "spread_result", "spread_lean", SPREAD_GAP_NOTE),
+                         "total_big": tally(df, "total_result", "total_lean", TOTAL_GAP_NOTE)}
+    record["since"] = str(G.game_date.min())
+    cut = str((pd.Timestamp(last_day) - pd.Timedelta(days=card_days)).date())
+    return {"games": {k: v for k, v in games.items() if v["game_date"] >= cut}, "record": record,
+            "big_spread": SPREAD_GAP_NOTE, "big_total": TOTAL_GAP_NOTE}
+
+
 def enrich(conn, season: str, sims: dict, proj: dict, ratings_payload: dict) -> dict:
     """Add the line, the gap and the reasons to every simulated game that has a line."""
     games = (sims or {}).get("games", [])
@@ -294,5 +366,10 @@ def enrich(conn, season: str, sims: dict, proj: dict, ratings_payload: dict) -> 
     except Exception:
         log.exception("Market record failed")
         sims["market_record"] = {}
+    try:
+        sims["line_results"] = line_results(conn, season)
+    except Exception:
+        log.exception("Line results failed")
+        sims["line_results"] = {}
     sims["market_note"] = ("ESPN's line (DraftKings) next to the model, for reading a game. Not betting advice.")
     return {"games_with_lines": n}
