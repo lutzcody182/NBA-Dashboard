@@ -66,3 +66,37 @@ def test_explain_parts_and_flags():
     assert "status" in kinds and "out" in kinds and "form" in kinds and "move" in kinds and "total" in kinds
     assert any("toward the model" not in w["text"] and "away from the model" in w["text"]
                for w in why if w["kind"] == "move")              # line went from -3.5 to -5.5, model has 2
+
+
+def test_line_results_grading():
+    """The model's lean against the closing line, graded once the game is final."""
+    c = _db()
+    c.executescript("""
+        CREATE TABLE games (game_id TEXT, season_id TEXT, status TEXT, game_date TEXT, tip_utc TEXT,
+                            home_team_id INT, away_team_id INT, home_score INT, away_score INT);
+        CREATE TABLE model_runs (run_id INT, started_at TEXT);
+        CREATE TABLE game_projections (run_id INT, game_id TEXT, spread_mean REAL, total_mean REAL);""")
+    c.execute("INSERT INTO model_runs VALUES (1, '2026-12-18T20:00:00Z')")
+    rows = [  # game, home score, away score, home spread, total, model margin, model total
+        ("g1", 120, 108, 3.5, 211.5, 3.7, 210.1),    # model likes home +7.2 vs line; home won by 12 -> right
+        ("g2", 100, 110, -4.5, 220.0, 2.0, 225.0),   # model likes away (2 < 4.5); away won -> right; over 210? no -> wrong
+        ("g3", 110, 105, -5.0, 215.0, 5.2, 215.2),   # lean under half a point both ways -> not graded
+        ("g4", 105, 100, -5.0, 205.0, 8.0, 210.0),   # model likes home; home won by exactly 5 -> push; total 205 -> push
+    ]
+    for gid, hs, as_, sp, tot, mm, mt in rows:
+        c.execute("INSERT INTO games VALUES (?, '2026-27', 'final', '2026-12-18', '2026-12-19T00:00:00Z', 1, 2, ?, ?)",
+                  (gid, hs, as_))
+        c.execute("INSERT INTO espn_lines (game_id, fetched_at, provider, home_spread, total) VALUES (?, ?, 'DraftKings', ?, ?)",
+                  (gid, "2026-12-18T23:00:00Z", sp, tot))
+        c.execute("INSERT INTO game_projections VALUES (1, ?, ?, ?)", (gid, mm, mt))
+    r = M.line_results(c, "2026-27")
+    g = r["games"]
+    assert g["g1"]["spread_side"] == "home" and g["g1"]["spread_result"] == "won"
+    assert g["g1"]["total_side"] == "under" and g["g1"]["total_result"] == "lost"   # 228 went over 211.5
+    assert g["g2"]["spread_side"] == "away" and g["g2"]["spread_result"] == "won"
+    assert g["g2"]["total_side"] == "over" and g["g2"]["total_result"] == "lost"
+    assert g["g3"]["spread_side"] is None and g["g3"]["total_result"] is None
+    assert g["g4"]["spread_result"] == "push" and g["g4"]["total_result"] == "push"
+    rec = r["record"]["all"]
+    assert rec["spread"] == {"won": 2, "lost": 0, "push": 1} and rec["total"] == {"won": 0, "lost": 2, "push": 1}
+    assert rec["spread_big"] == {"won": 1, "lost": 0, "push": 1}       # g1 7.2 and g4 13 apart; g2 only 2.5
