@@ -71,6 +71,8 @@ button, select, input { font: inherit; color: inherit; }
   border: 0; text-align: left; cursor: pointer; display: grid; grid-template-columns: 1fr auto; gap: 2px 14px;
 }
 .rail-game:hover { background: var(--panel-2); }
+.rail-game.gap { box-shadow: inset 0 -3px 0 #f5b84a; background: rgba(245,184,74,.10); }
+.rail-game.gap .st::after { content: " ⚡"; color: #f5b84a; }
 .rail-game .t { font: 600 16px var(--cond); }
 .rail-game .s { font: 600 16px var(--cond); text-align: right; font-variant-numeric: tabular-nums; }
 .rail-game .w { color: var(--text); }
@@ -210,6 +212,14 @@ td.name small { color: var(--muted); margin-left: 6px; }
 .mkt strong { color: var(--text); font-weight: 600; font-variant-numeric: tabular-nums; }
 .mkt .mgap { font-variant-numeric: tabular-nums; padding: 0 6px; border-radius: 3px; border: 1px solid var(--line); }
 .mkt .mgap.wide { color: var(--accent); border-color: rgba(224,123,57,.45); }
+/* highlight: model and DraftKings more than 3.5 points apart on the spread or total, before tip-off (Dec 25, 2026) */
+.game.gap { border-color: #f5b84a; box-shadow: 0 0 0 1px #f5b84a, 0 0 18px rgba(245,184,74,.45); animation: gapglow 2.4s ease-in-out infinite; }
+@keyframes gapglow { 50% { box-shadow: 0 0 0 1px #f5b84a, 0 0 28px rgba(245,184,74,.75); } }
+@media (prefers-reduced-motion: reduce) { .game.gap { animation: none; } }
+.gapflag { margin: 6px 0 2px; padding: 6px 10px; border-radius: 6px; background: rgba(245,184,74,.14); border: 1px solid rgba(245,184,74,.55); color: #f5b84a; font-size: 13px; font-weight: 600; }
+.gapflag span { display: inline-block; margin-right: 12px; }
+.gapalert { margin: 0 0 12px; padding: 8px 12px; border-radius: 6px; background: rgba(245,184,74,.10); border: 1px solid rgba(245,184,74,.45); font-size: 14px; }
+.gapalert a { color: #f5b84a; font-weight: 600; margin-right: 10px; }
 .mkt details { margin-top: 6px; }
 .mkt details summary { cursor: pointer; color: var(--text); }
 .mkt ul { margin: 6px 0 2px 18px; padding: 0; }
@@ -566,6 +576,7 @@ p.sec-sub { color: var(--muted); font-size: 13px; margin: 0 0 10px; max-width: 8
         <button data-day="tomorrow" aria-pressed="false">Tomorrow</button>
       </div>
     </div>
+    <div class="gapalert" id="gap-alert" hidden></div>
     <h2 id="games-title">Games</h2>
     <p class="sub">Season ratings for both teams, side by side, and each team's projected rotation from the latest official injury report. Opponent-adjusted ratings correct for who each team has played. The bar under each game is 10,000 simulated games: who wins how often, the projected score, spread and total. Open the simulation for the spread of outcomes, what moved it, and player projections.</p>
     <section class="panel spot" id="spotlight" hidden></section>
@@ -922,7 +933,7 @@ function renderRail() {
       const st = statusLine(g);
       const played = g.home_score != null;
       const homeWon = played && g.home_score > g.away_score;
-      parts.push(`<button class="rail-game ${["live", "final"].includes(g.status) ? "has-box" : ""}" data-day="${key}" data-game="${g.game_id}" aria-label="${abbr(g.away_team_id)} at ${abbr(g.home_team_id)}">
+      parts.push(`<button class="rail-game ${["live", "final"].includes(g.status) ? "has-box" : ""} ${gapFlags(g).length ? "gap" : ""}" data-day="${key}" data-game="${g.game_id}" aria-label="${abbr(g.away_team_id)} at ${abbr(g.home_team_id)}">
         <span class="t ${played ? (homeWon ? "l" : "w") : ""}">${abbr(g.away_team_id)}</span><span class="s ${played ? (homeWon ? "l" : "w") : ""}">${played ? g.away_score : ""}</span>
         <span class="t ${played ? (homeWon ? "w" : "l") : ""}">${abbr(g.home_team_id)}</span><span class="s ${played ? (homeWon ? "w" : "l") : ""}">${played ? g.home_score : ""}</span>
         <span class="st ${st.live ? "live" : ""}">${esc(st.text)}</span></button>`);
@@ -969,6 +980,7 @@ function renderGames() {
   const rec = S.schedule.records ?? {};
   renderSpotlight(d);
   renderLineRecord();
+  renderGapAlert(d);
   box.innerHTML = d.games.map((g) => {
     const a = byTeam[g.away_team_id], h = byTeam[g.home_team_id];
     const st = statusLine(g);
@@ -983,7 +995,9 @@ function renderGames() {
       return `<tr><td class="a ${ae}">${show(av)}${rankBadge(ranks[k][g.away_team_id], dir !== 0)}</td><td class="mid">${label}</td><td class="${he}">${rankBadge(ranks[k][g.home_team_id], dir !== 0)} ${show(hv)}</td></tr>`;
     }).join("");
     const games = useLast ? `${season} ratings until this season has games` : `${a?.games ?? 0} and ${h?.games ?? 0} games played`;
-    return `<article class="game ${S.focusGame === g.game_id ? "focus" : ""}" id="g-${g.game_id}">
+    const flags = gapFlags(g);
+    return `<article class="game ${S.focusGame === g.game_id ? "focus" : ""} ${flags.length ? "gap" : ""}" id="g-${g.game_id}">
+      ${flags.length ? `<div class="gapflag">⚡ ${flags.map((f) => `<span>${esc(f.text)}</span>`).join("")}</div>` : ""}
       <div class="game-head"><div class="matchup">${abbr(g.away_team_id)}${g.away_score != null ? ` <span class="num">${g.away_score}</span>` : ""}<span class="at">at</span>${abbr(g.home_team_id)}${g.home_score != null ? ` <span class="num">${g.home_score}</span>` : ""}</div>
       <div class="when ${st.live ? "live" : ""}">${esc(st.text)}${g.season_type === "preseason" ? " (preseason)" : ""}</div></div>
       <table class="cmp"><thead><tr><th>${esc(S.teamById[g.away_team_id]?.name ?? "")} <span class="num">${rec[g.away_team_id] ?? ""}</span></th><th></th><th style="text-align:right">${esc(S.teamById[g.home_team_id]?.name ?? "")} <span class="num">${rec[g.home_team_id] ?? ""}</span></th></tr></thead><tbody>${cmp}</tbody></table>
@@ -1042,11 +1056,41 @@ function simStrip(g) {
 }
 // After a game ends: which side of DraftKings' last pregame line the model leaned, and how it went (since Dec 22, 2026).
 function wl(r) { return `${r.won}-${r.lost}${r.push ? `-${r.push}` : ""}`; }
+// Games where the model and DraftKings' line are more than 3.5 points apart on the spread or the total, before
+// tip-off. Matches HIGHLIGHT_GAP in pipeline/export/market.py, which keeps the record for these games.
+const GAP_HIGHLIGHT = 3.5;
+function gapFlags(g) {
+  if (g.status === "final" || g.status === "live" || g.status === "postponed") return [];
+  const s = S.simByGame?.[g.game_id], m = s?.market, v = s?.vs_market;
+  if (!m || !v) return [];
+  const hm = abbr(g.home_team_id), aw = abbr(g.away_team_id), out = [];
+  if (m.home_spread != null && v.margin != null && Math.abs(v.margin) > GAP_HIGHLIGHT) {
+    const home = v.margin > 0, side = home ? hm : aw, line = home ? m.home_spread : -m.home_spread;
+    out.push({ kind: "spread", text: `Spread: model leans ${side} ${line > 0 ? "+" : ""}${fmt(line, 1)} by ${fmt(Math.abs(v.margin), 1)} pts` });
+  }
+  if (m.total != null && v.total != null && Math.abs(v.total) > GAP_HIGHLIGHT) {
+    out.push({ kind: "total", text: `Total: model leans ${v.total > 0 ? "over" : "under"} ${fmt(m.total, 1)} by ${fmt(Math.abs(v.total), 1)} pts` });
+  }
+  return out;
+}
+function renderGapAlert(d) {
+  const el = $("#gap-alert"); if (!el) return;
+  const hits = (d?.games ?? []).map((g) => ({ g, f: gapFlags(g) })).filter((x) => x.f.length);
+  if (!hits.length) { el.hidden = true; return; }
+  const rec = S.sims?.line_results?.record?.all;
+  const recTxt = rec?.spread_flag ? ` So far in games this far apart, the model's side went <strong>${wl(rec.spread_flag)}</strong> on spreads and <strong>${wl(rec.total_flag)}</strong> on totals (small samples).` : "";
+  el.hidden = false;
+  el.innerHTML = `⚡ <strong>${hits.length} game${hits.length === 1 ? "" : "s"}</strong> where the model and DraftKings are more than ${GAP_HIGHLIGHT} points apart: ${hits.map(({ g }) => `<a href="#g-${g.game_id}" data-gapjump="${g.game_id}">${esc(abbr(g.away_team_id))} at ${esc(abbr(g.home_team_id))}</a>`).join("")}
+    <br><small style="color:var(--muted)">Lines move: check the current number at DraftKings before betting. Open "Why the model and the line differ" on the card first, since a big gap often means news the model hasn't caught.${recTxt}</small>`;
+  el.querySelectorAll("a[data-gapjump]").forEach((a) => a.addEventListener("click", (e) => {
+    e.preventDefault(); document.getElementById("g-" + a.dataset.gapjump)?.scrollIntoView({ behavior: "smooth", block: "center" });
+  }));
+}
 function renderLineRecord() {
   const el = $("#line-record"); if (!el) return;
   const lr = S.sims?.line_results, rec = lr?.record;
   if (!rec?.all || !(rec.all.spread.won + rec.all.spread.lost)) { el.hidden = true; return; }
-  const part = (r) => `spread <strong>${wl(r.spread)}</strong>, total <strong>${wl(r.total)}</strong>; when 3+ points apart on the spread <strong>${wl(r.spread_big)}</strong>, 4+ on the total <strong>${wl(r.total_big)}</strong>`;
+  const part = (r) => `spread <strong>${wl(r.spread)}</strong>, total <strong>${wl(r.total)}</strong>; when 3+ points apart on the spread <strong>${wl(r.spread_big)}</strong>, 4+ on the total <strong>${wl(r.total_big)}</strong>${r.spread_flag ? `; highlighted games (more than ${GAP_HIGHLIGHT} apart) spread <strong>${wl(r.spread_flag)}</strong>, total <strong>${wl(r.total_flag)}</strong>` : ""}`;
   el.hidden = false;
   el.innerHTML = `Model's lean vs DraftKings' closing line, after games end. Last 7 days: ${part(rec.last_7_days)}. Since ${esc(fmtDay(rec.since))}: ${part(rec.all)}. Small samples swing a lot, and anything near 50% is what chance gives. Not betting advice.`;
 }
@@ -1097,7 +1141,7 @@ function marketBox(g, s) {
   const marginGap = gm == null ? "" : Math.abs(gm) < 0.25 ? "spread: same as the line"
     : `model ${fmt(Math.abs(gm), 1)} pts more on ${gm > 0 ? hm : aw}`;
   const totalGap = gt == null ? "" : Math.abs(gt) < 0.25 ? "total: same" : `total ${fmt(Math.abs(gt), 1)} ${gt > 0 ? "higher" : "lower"}`;
-  const big = (gm != null && Math.abs(gm) >= 3) || (gt != null && Math.abs(gt) >= 4);
+  const big = (gm != null && Math.abs(gm) > GAP_HIGHLIGHT) || (gt != null && Math.abs(gt) > GAP_HIGHLIGHT);
   const winTxt = m.home_win != null ? ` · line's win chance ${aw} ${Math.round(100 * (1 - m.home_win))}%, ${hm} ${Math.round(100 * m.home_win)}% (moneyline ${mlText(m.away_ml)} / ${mlText(m.home_ml)})` : "";
   const why = (s.why ?? []).map((w) => `<li>${esc(w.text)}</li>`).join("");
   const asOf = m.fetched_at ? ` as of ${new Date(m.fetched_at).toLocaleTimeString("en-US", { timeZone: ET_TZ, hour: "numeric", minute: "2-digit" })} ET` : "";
