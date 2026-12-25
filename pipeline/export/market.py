@@ -418,5 +418,11 @@ def enrich(conn, season: str, sims: dict, proj: dict, ratings_payload: dict) -> 
     except Exception:
         log.exception("Line results failed")
         sims["line_results"] = {}
+    try:   # numbers for the page's halftime projections, and how they've done (since Dec 25, 2026)
+        from .halftime import build as build_halftime
+        sims["halftime"] = build_halftime(conn, season)
+    except Exception:
+        log.exception("Halftime numbers failed")
+        sims["halftime"] = {}
     sims["market_note"] = ("ESPN's line (DraftKings) next to the model, for reading a game. Not betting advice.")
     return {"games_with_lines": n}
