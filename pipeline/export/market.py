@@ -24,6 +24,7 @@ from ..models import team_rates as TR
 log = logging.getLogger(__name__)
 SPREAD_GAP_NOTE = 3.0          # points of margin
 TOTAL_GAP_NOTE = 4.0
+HIGHLIGHT_GAP = 3.5            # the Games tab lights up a game when spread or total is more than this apart
 FORM_GAP_NOTE = 4.0            # points per 100 possessions, last 10 games against the season
 FORM_GAMES = 10
 UNSETTLED = ("questionable", "doubtful", "probable")
@@ -304,10 +305,12 @@ def line_results(conn, season: str, now_utc: str = None, card_days: int = 4) -> 
     last_day = G.game_date.max()
     week = str((pd.Timestamp(last_day) - pd.Timedelta(days=6)).date())
 
-    def tally(df, col, big_col=None, big=None):
+    def tally(df, col, big_col=None, big=None, over=None):
         df = df[df[col].notna()]
         if big is not None:
             df = df[df[big_col].abs() >= big]
+        if over is not None:
+            df = df[df[big_col].abs() > over]
         v = df[col].value_counts()
         return {"won": int(v.get("won", 0)), "lost": int(v.get("lost", 0)), "push": int(v.get("push", 0))}
 
@@ -315,7 +318,9 @@ def line_results(conn, season: str, now_utc: str = None, card_days: int = 4) -> 
     for label, df in (("last_7_days", G[G.game_date >= week]), ("all", G)):
         record[label] = {"spread": tally(df, "spread_result"), "total": tally(df, "total_result"),
                          "spread_big": tally(df, "spread_result", "spread_lean", SPREAD_GAP_NOTE),
-                         "total_big": tally(df, "total_result", "total_lean", TOTAL_GAP_NOTE)}
+                         "total_big": tally(df, "total_result", "total_lean", TOTAL_GAP_NOTE),
+                         "spread_flag": tally(df, "spread_result", "spread_lean", over=HIGHLIGHT_GAP),
+                         "total_flag": tally(df, "total_result", "total_lean", over=HIGHLIGHT_GAP)}
     record["since"] = str(G.game_date.min())
     cut = str((pd.Timestamp(last_day) - pd.Timedelta(days=card_days)).date())
     return {"games": {k: v for k, v in games.items() if v["game_date"] >= cut}, "record": record,
