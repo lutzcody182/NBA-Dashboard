@@ -220,6 +220,12 @@ td.name small { color: var(--muted); margin-left: 6px; }
 .gapflag span { display: inline-block; margin-right: 12px; }
 .gapalert { margin: 0 0 12px; padding: 8px 12px; border-radius: 6px; background: rgba(245,184,74,.10); border: 1px solid rgba(245,184,74,.45); font-size: 14px; }
 .gapalert a { color: #f5b84a; font-weight: 600; margin-right: 10px; }
+.gaptrack { margin: 0 0 12px; border: 1px solid rgba(245,184,74,.45); border-radius: 6px; padding: 8px 12px; font-size: 14px; }
+.gaptrack > summary { cursor: pointer; }
+.gaptrack > summary strong { color: #f5b84a; }
+.gaptrack table td.won { color: var(--good, #4cc38a); font-weight: 600; }
+.gaptrack table td.lost { color: var(--bad, #e5534b); font-weight: 600; }
+.gaptrack svg { display: block; width: 100%; max-width: 640px; height: auto; margin: 8px 0; }
 .mkt details { margin-top: 6px; }
 .mkt details summary { cursor: pointer; color: var(--text); }
 .mkt ul { margin: 6px 0 2px 18px; padding: 0; }
@@ -577,6 +583,7 @@ p.sec-sub { color: var(--muted); font-size: 13px; margin: 0 0 10px; max-width: 8
       </div>
     </div>
     <div class="gapalert" id="gap-alert" hidden></div>
+    <details class="gaptrack" id="gap-track" hidden></details>
     <h2 id="games-title">Games</h2>
     <p class="sub">Season ratings for both teams, side by side, and each team's projected rotation from the latest official injury report. Opponent-adjusted ratings correct for who each team has played. The bar under each game is 10,000 simulated games: who wins how often, the projected score, spread and total. Open the simulation for the spread of outcomes, what moved it, and player projections.</p>
     <section class="panel spot" id="spotlight" hidden></section>
@@ -981,6 +988,7 @@ function renderGames() {
   renderSpotlight(d);
   renderLineRecord();
   renderGapAlert(d);
+  renderGapTracker();
   box.innerHTML = d.games.map((g) => {
     const a = byTeam[g.away_team_id], h = byTeam[g.home_team_id];
     const st = statusLine(g);
@@ -1085,6 +1093,48 @@ function renderGapAlert(d) {
   el.querySelectorAll("a[data-gapjump]").forEach((a) => a.addEventListener("click", (e) => {
     e.preventDefault(); document.getElementById("g-" + a.dataset.gapjump)?.scrollIntoView({ behavior: "smooth", block: "center" });
   }));
+}
+// Tracker for the highlighted games: every finished game where the model and DraftKings' last pregame line
+// were more than 3.5 apart, graded, with units as if each side were a 1-unit bet at -110 (since Dec 25, 2026).
+function renderGapTracker() {
+  const el = $("#gap-track"); if (!el) return;
+  const h = S.sims?.line_results?.highlighted;
+  const pending = [];
+  for (const key of ["today", "tomorrow"]) for (const g of S.schedule?.[key]?.games ?? []) {
+    for (const f of gapFlags(g)) pending.push({ g, f, day: S.schedule[key].date });
+  }
+  if (!h?.rows?.length && !pending.length) { el.hidden = true; return; }
+  const wasOpen = el.open;
+  const a = h?.all ?? { won: 0, lost: 0, push: 0, units: 0 };
+  const u = (v) => `${v > 0 ? "+" : ""}${fmt(v, 2)}`;
+  const recTxt = (r) => `${r.won}-${r.lost}${r.push ? `-${r.push}` : ""}, ${u(r.units)} units`;
+  const name = (t) => esc(abbr(t));
+  const bet = (r) => r.market === "spread" ? `${name(r.team_id)} ${r.line > 0 ? "+" : ""}${fmt(r.line, 1)}` : `${r.side === "over" ? "Over" : "Under"} ${fmt(r.line, 1)}`;
+  const model = (r) => r.market === "spread" ? (Math.abs(r.model) < 0.05 ? "even" : `${name(r.model > 0 ? r.home_team_id : r.away_team_id)} by ${fmt(Math.abs(r.model), 1)}`) : fmt(r.model, 1);
+  const fin = (r) => r.market === "spread" ? (r.final === 0 ? "tie" : `${name(r.final > 0 ? r.home_team_id : r.away_team_id)} by ${Math.abs(r.final)}`) : `${r.final} pts`;
+  const word = { won: "✓ Won", lost: "✗ Lost", push: "Push" };
+  const rows = (h?.rows ?? []).map((r) => `<tr><td class="l">${esc(fmtDay(r.game_date))}</td><td class="l">${name(r.away_team_id)} at ${name(r.home_team_id)}</td>
+    <td class="l"><strong>${bet(r)}</strong></td><td>${model(r)}</td><td>${fmt(r.gap, 1)}</td><td>${fin(r)}</td>
+    <td class="${r.result}">${word[r.result] ?? ""}</td><td>${u(r.units)}</td><td>${u(r.running)}</td></tr>`).join("");
+  const pend = pending.map(({ g, f, day }) => `<tr><td class="l">${esc(fmtDay(day))}</td><td class="l">${name(g.away_team_id)} at ${name(g.home_team_id)}</td>
+    <td class="l" colspan="6">${esc(f.text)} <span class="na">(graded after the game against DraftKings' last pregame line)</span></td><td class="na">pending</td></tr>`).join("");
+  // running units over time
+  const seq = (h?.rows ?? []).slice().reverse().map((r) => r.running);
+  let chart = "";
+  if (seq.length >= 2) {
+    const W = 640, H = 120, lo = Math.min(0, ...seq), hi = Math.max(0, ...seq), span = hi - lo || 1;
+    const X = (i) => 30 + (W - 40) * i / (seq.length - 1), Y = (v) => 10 + (H - 24) * (hi - v) / span;
+    const d = seq.map((v, i) => `${i ? "L" : "M"}${X(i).toFixed(1)},${Y(v).toFixed(1)}`).join("");
+    chart = `<svg viewBox="0 0 ${W} ${H}" role="img" aria-label="Running units"><line x1="30" x2="${W - 10}" y1="${Y(0)}" y2="${Y(0)}" stroke="var(--muted)" stroke-dasharray="3 3"/>
+      <text x="0" y="${Y(0) + 3}" fill="var(--muted)" font-size="10">0</text><text x="0" y="${Y(hi) + 3}" fill="var(--muted)" font-size="10">${u(hi)}</text>${lo < 0 ? `<text x="0" y="${Y(lo) + 3}" fill="var(--muted)" font-size="10">${u(lo)}</text>` : ""}
+      <path d="${d}" fill="none" stroke="#f5b84a" stroke-width="2"/><text x="${W - 10}" y="${H - 2}" text-anchor="end" fill="var(--muted)" font-size="10">${seq.length} graded</text></svg>`;
+  }
+  el.hidden = false;
+  el.innerHTML = `<summary>⚡ <strong>Highlighted games tracker:</strong> ${recTxt(a)}${h ? ` (spreads ${recTxt(h.spread)}; totals ${recTxt(h.total)})` : ""}${pending.length ? ` · ${pending.length} pending` : ""}</summary>
+    <p class="fine">Every game where the model and DraftKings' last line before tip-off were more than ${GAP_HIGHLIGHT} points apart on the spread or the total, one row for each. Units assume a 1-unit bet on the model's side at −110 (win +0.91, loss −1). Graded against that last pregame line, so a game can light up in the morning and drop out if the line moves toward the model by tip-off, or the other way around. Small samples swing a lot; about 52.4% wins is break-even at −110. Not betting advice.</p>
+    ${chart}<div class="table-wrap"><table class="rctab"><thead><tr><th class="l">Date</th><th class="l">Game</th><th class="l">Model's side</th><th>Model</th><th>Gap</th><th>Final</th><th>Result</th><th>Units</th><th>Running</th></tr></thead>
+    <tbody>${pend}${rows || `<tr><td class="l" colspan="9">No highlighted game has finished yet.</td></tr>`}</tbody></table></div>`;
+  el.open = wasOpen;
 }
 function renderLineRecord() {
   const el = $("#line-record"); if (!el) return;
