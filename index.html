@@ -4704,6 +4704,15 @@ async function init() {
   window.addEventListener("resize", () => echarts?.getInstanceByDom($("#trend"))?.resize());
   const start = location.hash.slice(1);
   if (["games", "bets", "recs", "props", "daily", "leaders", "teams", "season", "lineups", "zones", "lab", "quads", "players", "model"].includes(start)) showView(start);
+  // ?game=<id> (the halftime notification's link): open that game's day and scroll to its card
+  const want = new URLSearchParams(location.search).get("game");
+  if (want) {
+    const day = ["today", "yesterday", "tomorrow"].find((k) => (S.schedule?.[k]?.games ?? []).some((g) => g.game_id === want));
+    if (day) {
+      S.day = day; S.focusGame = want; showView("games"); renderGames();
+      setTimeout(() => document.getElementById("g-" + want)?.scrollIntoView({ block: "start", behavior: "smooth" }), 300);
+    }
+  }
 }
 init();
 </script>
