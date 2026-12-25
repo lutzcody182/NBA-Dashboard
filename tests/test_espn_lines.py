@@ -100,3 +100,27 @@ def test_line_results_grading():
     rec = r["record"]["all"]
     assert rec["spread"] == {"won": 2, "lost": 0, "push": 1} and rec["total"] == {"won": 0, "lost": 2, "push": 1}
     assert rec["spread_big"] == {"won": 1, "lost": 0, "push": 1}       # g1 7.2 and g4 13 apart; g2 only 2.5
+
+
+def test_highlighted_tracker():
+    from pipeline.export.market import highlighted
+    games = {
+        "a": {"game_date": "2026-12-20", "home_team_id": 1, "away_team_id": 2, "home_spread": -3.5, "line_total": 220.0,
+              "model_margin": 8.0, "model_total": 221.0, "margin": 10, "total": 230,
+              "spread_lean": 4.5, "spread_side": "home", "spread_result": "won",
+              "total_lean": 1.0, "total_side": "over", "total_result": "won"},
+        "b": {"game_date": "2026-12-21", "home_team_id": 3, "away_team_id": 4, "home_spread": 2.0, "line_total": 230.0,
+              "model_margin": -6.0, "model_total": 224.0, "margin": 1, "total": 225,
+              "spread_lean": -4.0, "spread_side": "away", "spread_result": "lost",
+              "total_lean": -6.0, "total_side": "under", "total_result": "won"},
+        "c": {"game_date": "2026-12-21", "home_team_id": 5, "away_team_id": 6, "home_spread": 1.0, "line_total": 210.0,
+              "model_margin": 2.0, "model_total": 213.5, "margin": 3, "total": 200,
+              "spread_lean": 3.0, "spread_side": "home", "spread_result": "won",
+              "total_lean": 3.5, "total_side": "over", "total_result": "lost"},   # exactly 3.5 is not highlighted
+    }
+    h = highlighted(games)
+    assert [(r["game_id"], r["market"]) for r in h["rows"]] == [("b", "total"), ("b", "spread"), ("a", "spread")]
+    b_sp = h["rows"][1]
+    assert b_sp["team_id"] == 4 and b_sp["line"] == -2.0          # away side, line flipped to the away team
+    assert h["all"] == {"won": 2, "lost": 1, "push": 0, "units": round(2 * 100 / 110 - 1, 2)}
+    assert h["rows"][0]["running"] == h["all"]["units"]
