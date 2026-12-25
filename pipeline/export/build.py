@@ -418,6 +418,15 @@ def export_phase2(conn, out_dir: Path, season: str, prev: str, team_tables: dict
     except Exception as exc:
         log.exception("Scorecard failed")
         out["errors"].append(f"scorecard: {exc}")
+    try:   # playoff odds, schedule strength, record luck, hot and cold players, win-probability charts
+        from .season import build as build_season
+        season_out, wp = build_season(conn, season)
+        _write(out_dir / "season.json", season_out)
+        _write(out_dir / "winprob.json", wp)
+        out["files"] += ["season.json", "winprob.json"]
+    except Exception as exc:
+        log.exception("Season page failed")
+        out["errors"].append(f"season page: {exc}")
     try:
         from . import props as props_export
         res = props_export.export(conn, out_dir, season, games, proj, sims, _write)
