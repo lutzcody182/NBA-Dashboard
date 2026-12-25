@@ -27,6 +27,7 @@ permissions:
   contents: write     # read and replace the database file on the release
   pages: write        # publish the dashboard
   id-token: write
+  actions: write      # start the "Halftime alerts" job when games are on
 
 concurrency:
   group: nba-data     # never let two runs edit the database at once
@@ -102,6 +103,27 @@ jobs:
         env:
           ODDS_API_KEY: ${{ secrets.ODDS_API_KEY }}
           NTFY_TOPIC: ${{ secrets.NTFY_TOPIC }}
+
+      - name: Start halftime alerts if a game is on or about to tip off
+        if: github.event_name != 'workflow_dispatch' || inputs.job == 'update'
+        continue-on-error: true
+        run: |
+          start=$(python - <<'PY'
+          import json
+          from datetime import datetime, timedelta, timezone
+          try:
+              d = json.load(open("data/schedule.json"))
+          except Exception:
+              print("no"); raise SystemExit
+          soon = datetime.now(timezone.utc) + timedelta(minutes=45)
+          on = [g for g in (d.get("today") or {}).get("games", []) if g.get("status") in ("scheduled", "live")
+                and g.get("tip_utc") and datetime.fromisoformat(g["tip_utc"].replace("Z", "+00:00")) <= soon]
+          print("yes" if on else "no")
+          PY
+          )
+          if [ "$start" != "yes" ]; then echo "No game on or about to start."; exit 0; fi
+          busy=$(gh run list --workflow halftime.yml --limit 5 --json status -q '[.[] | select(.status != "completed")] | length')
+          if [ "$busy" = "0" ]; then gh workflow run halftime.yml && echo "Started halftime alerts."; else echo "Halftime alerts already running."; fi
 
       - name: Save the database
         if: always()
