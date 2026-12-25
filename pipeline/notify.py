@@ -109,10 +109,11 @@ def message(bets: list, abbr: dict, names: dict) -> tuple:
     return title, "\n".join(lines)
 
 
-def send(topic: str, title: str, body: str, session=None, priority: str = "default", tags: str = "basketball") -> None:
+def send(topic: str, title: str, body: str, session=None, priority: str = "default", tags: str = "basketball",
+         click: str = SITE) -> None:
     s = session or requests
     r = s.post(f"{SERVER}/{topic}", data=body.encode("utf-8"), timeout=20,
-               headers={"Title": title.encode("utf-8"), "Click": SITE, "Tags": tags, "Priority": priority})
+               headers={"Title": title.encode("utf-8"), "Click": click, "Tags": tags, "Priority": priority})
     r.raise_for_status()
 
 
