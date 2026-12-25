@@ -225,6 +225,18 @@ td.name small { color: var(--muted); margin-left: 6px; }
 .gaptrack > summary strong { color: #f5b84a; }
 .gaptrack table td.won { color: var(--good, #4cc38a); font-weight: 600; }
 .gaptrack table td.lost { color: var(--bad, #e5534b); font-weight: 600; }
+.htbox { margin-top: 8px; border: 1px solid var(--line); border-radius: 6px; padding: 8px 12px; font-size: 14px; }
+.htbox h4 { margin: 0 0 4px; }
+.htbox p { margin: 4px 0; }
+.htbox.gap { border-color: #f5b84a; box-shadow: 0 0 14px rgba(245,184,74,.45); }
+.ht-line { margin: 6px 0; display: flex; flex-wrap: wrap; gap: 6px 12px; align-items: center; }
+.ht-line input { width: 70px; background: var(--panel-2); color: var(--text); border: 1px solid var(--line); border-radius: 4px; padding: 3px 6px; font: inherit; }
+.ht-gap span { margin-right: 10px; color: var(--muted); }
+.ht-gap span.hot { color: #f5b84a; font-weight: 600; }
+.ht-outs { margin-top: 4px; }
+.ht-outs summary { cursor: pointer; color: var(--muted); }
+.ht-outs label { display: block; font-size: 13px; }
+.gaptrack tr.hl td:first-child { box-shadow: inset 3px 0 0 #f5b84a; }
 .gaptrack svg { display: block; width: 100%; max-width: 640px; height: auto; margin: 8px 0; }
 .mkt details { margin-top: 6px; }
 .mkt details summary { cursor: pointer; color: var(--text); }
@@ -584,6 +596,7 @@ p.sec-sub { color: var(--muted); font-size: 13px; margin: 0 0 10px; max-width: 8
     </div>
     <div class="gapalert" id="gap-alert" hidden></div>
     <details class="gaptrack" id="gap-track" hidden></details>
+    <details class="gaptrack" id="ht-track" hidden></details>
     <h2 id="games-title">Games</h2>
     <p class="sub">Season ratings for both teams, side by side, and each team's projected rotation from the latest official injury report. Opponent-adjusted ratings correct for who each team has played. The bar under each game is 10,000 simulated games: who wins how often, the projected score, spread and total. Open the simulation for the spread of outcomes, what moved it, and player projections.</p>
     <section class="panel spot" id="spotlight" hidden></section>
@@ -989,6 +1002,7 @@ function renderGames() {
   renderLineRecord();
   renderGapAlert(d);
   renderGapTracker();
+  renderHtTracker();
   box.innerHTML = d.games.map((g) => {
     const a = byTeam[g.away_team_id], h = byTeam[g.home_team_id];
     const st = statusLine(g);
@@ -1012,12 +1026,14 @@ function renderGames() {
       ${defTypes(g)}
       ${simStrip(g)}
       ${lineResult(g)}
+      ${htBox(g)}
       ${wpBox(g)}
       ${rotSummary(g)}
       <div class="game-foot"><span>Ranks out of 30, ${games}</span><span class="foot-btns">${["live", "final"].includes(g.status) ? `<button data-box="${g.game_id}">Box score</button> ` : ""}${S.simByGame[g.game_id] ? `<button data-sim="${g.game_id}" aria-expanded="false">Show simulation</button> ` : ""}<button data-roster="${g.game_id}" aria-expanded="false">${S.projByGame[g.game_id] ? "Show rotations" : "Show rosters"}</button></span></div>
       <div class="simpanel" id="s-${g.game_id}" hidden></div>
       <div class="${S.projByGame[g.game_id] ? "rot" : "roster"}" id="r-${g.game_id}" hidden></div></article>`;
   }).join("");
+  bindHalftime(box);
   box.querySelectorAll("button[data-box]").forEach((b) => b.addEventListener("click", () => {
     const g = (d.games ?? []).find((x) => x.game_id === b.dataset.box); if (g) openBox(g);
   }));
@@ -1093,6 +1109,245 @@ function renderGapAlert(d) {
   el.querySelectorAll("a[data-gapjump]").forEach((a) => a.addEventListener("click", (e) => {
     e.preventDefault(); document.getElementById("g-" + a.dataset.gapjump)?.scrollIntoView({ behavior: "smooth", block: "center" });
   }));
+}
+// ---------- halftime: second-half projection, worked out in the page at the half (since Dec 25, 2026) ----------
+// The pipeline fits four numbers (S.sims.halftime.coef, see pipeline/export/halftime.py):
+//   2nd-half total  = pregame total / 2 + pace_coef × (1st-half possessions − pregame pace / 2 − pace_center)
+//   2nd-half margin = pregame margin / 2 + lead_coef × halftime margin
+// The first-half box score is saved the first time the page sees a game at the half (possessions can't be counted
+// from a box score once the 3rd quarter starts), so the page has to be open at some point during halftime for the
+// pace part; otherwise it uses the halftime score from the line score and leaves pace out.
+const HT_GAP = 3.5;
+function htFromSummary(sum, g, atHalf) {
+  const comps = sum?.header?.competitions?.[0]?.competitors ?? [];
+  const H = comps.find((c) => c.homeAway === "home"), A = comps.find((c) => c.homeAway === "away");
+  const q = (c, i) => num(c?.linescores?.[i]?.displayValue ?? c?.linescores?.[i]?.value);
+  if (!H || !A || (H.linescores?.length ?? 0) < 2 || (A.linescores?.length ?? 0) < 2) return null;
+  const snap = { h1h: q(H, 0) + q(H, 1), h1a: q(A, 0) + q(A, 1), pace_ok: false, fouls: {}, at: Date.now() };
+  if (atHalf) {
+    const poss = [], fouls = {};
+    for (const t of sum.boxscore?.players ?? []) {
+      const tid = teamIdFromEspn(t.team), st = t.statistics?.[0]; if (!st) continue;
+      const k = st.keys ?? [], ix = (n) => k.indexOf(n);
+      let fga = 0, fta = 0, oreb = 0, tov = 0; const ft = [];
+      for (const a of st.athletes ?? []) {
+        if (a.didNotPlay || !a.stats?.length) continue;
+        const v = (n) => a.stats[ix(n)];
+        fga += pair(v("fieldGoalsMade-fieldGoalsAttempted"))[1]; fta += pair(v("freeThrowsMade-freeThrowsAttempted"))[1];
+        oreb += num(v("offensiveRebounds")); tov += num(v("turnovers"));
+        const pf = num(v("fouls"));
+        if (pf >= 3) ft.push({ name: a.athlete?.displayName ?? "", pf, starter: !!a.starter, min: num(v("minutes")) });
+      }
+      poss.push(fga + 0.44 * fta - oreb + tov);
+      if (tid) fouls[tid] = ft.sort((x, y) => y.pf - x.pf);
+    }
+    if (poss.length === 2) { snap.poss = (poss[0] + poss[1]) / 2; snap.pace_ok = true; }
+    snap.fouls = fouls;
+  }
+  return snap;
+}
+function htSaveSnaps() {
+  // called from liveTick after the box scores are fetched; returns true when something new was saved
+  const snaps = { ...KV.get("htSnap", {}) }; let changed = false;
+  for (const e of LIVE.events) {
+    const g = ourGame(e), sum = LIVE.box[e.id]; if (!g || !sum) continue;
+    const t = e.status?.type ?? {}, per = e.status?.period ?? 0;
+    const atHalf = t.name === "STATUS_HALFTIME";
+    const past = (t.state === "in" && per >= 3) || t.state === "post";
+    const have = snaps[g.game_id];
+    if (atHalf || (past && !have)) {
+      const s = htFromSummary(sum, g, atHalf);
+      if (s && (!have || atHalf)) {
+        if (!have || have.h1h !== s.h1h || have.h1a !== s.h1a || have.pace_ok !== s.pace_ok || JSON.stringify(have.fouls) !== JSON.stringify(s.fouls)) changed = true;
+        snaps[g.game_id] = { ...s, game_date: S.schedule?.today?.games?.includes(g) ? S.schedule.today.date : etDate(0) };
+      }
+    }
+    // remember final scores for your entered second-half lines, so they can be graded later
+    if (t.state === "post" && g.status === "final") {
+      const lines = KV.get("htLines", {});
+      if (lines[g.game_id] && !lines[g.game_id].final) {
+        KV.set("htLines", { ...lines, [g.game_id]: { ...lines[g.game_id], final: { hs: g.home_score, as: g.away_score } } }); changed = true;
+      }
+    }
+  }
+  const cutoff = Date.now() - 14 * 864e5;
+  for (const [k, v] of Object.entries(snaps)) if ((v.at ?? 0) < cutoff) { delete snaps[k]; changed = true; }
+  if (changed) KV.set("htSnap", snaps);
+  return changed;
+}
+function htCalc(g, s, snap, outs) {
+  const c = S.sims?.halftime?.coef; if (!c || !s || !snap) return null;
+  const h1m = snap.h1h - snap.h1a, pace = s.inputs?.pace ?? 98;
+  let m2 = s.margin / 2 + c.lead_coef * h1m;
+  let t2 = s.total / 2 + (snap.pace_ok ? c.pace_coef * (snap.poss - pace / 2 - c.pace_center) : 0);
+  if (outs?.length && s.whatif_scale) {
+    const state = {};
+    for (const tid of [s.home_team_id, s.away_team_id]) for (const p of s.teams?.[tid]?.whatif ?? []) state[p.player_id] = p.min >= 3 && !outs.includes(p.player_id);
+    const r = whatIfCalc(s, state);
+    m2 += (r.margin - s.margin) / 2; t2 += (r.total - s.total) / 2;   // only half a game left
+  }
+  const home2 = (t2 + m2) / 2, away2 = (t2 - m2) / 2;
+  return { m2, t2, home2, away2, fh: snap.h1h + home2, fa: snap.h1a + away2,
+    pwin: normCdf((h1m + m2) / (c.sd_margin || 10.5)), sdT: c.sd_total, sdM: c.sd_margin };
+}
+function htBox(g) {
+  if (!["live", "final"].includes(g.status)) return "";
+  const snap = KV.get("htSnap", {})[g.game_id], s = S.simByGame?.[g.game_id];
+  const half = g.clock_text === "Half";
+  if (!snap || !s || !S.sims?.halftime?.coef) {
+    return half && s ? `<div class="htbox"><p class="pr-note">Halftime projection loading… it needs ESPN's first-half box score.</p></div>` : "";
+  }
+  const outs = KV.get("htOuts", {})[g.game_id] ?? [];
+  const p = htCalc(g, s, snap, outs); if (!p) return "";
+  const hm = abbr(g.home_team_id), aw = abbr(g.away_team_id);
+  const side = (m) => Math.abs(m) < 0.25 ? "even" : `${m > 0 ? hm : aw} by ${fmt(Math.abs(m), 1)}`;
+  const line = KV.get("htLines", {})[g.game_id];
+  const lean = line ? htLean(line) : null;
+  const glow = lean && ((lean.sp != null && Math.abs(lean.sp) > HT_GAP) || (lean.tot != null && Math.abs(lean.tot) > HT_GAP));
+  const fouls = [g.away_team_id, g.home_team_id].flatMap((t) => (snap.fouls?.[t] ?? []).map((f) => `${esc(f.name)} (${esc(abbr(t))}, ${f.pf})`));
+  const roster = [s.away_team_id, s.home_team_id].map((tid) => `<div><strong>${esc(abbr(tid))}</strong> ${(s.teams?.[tid]?.whatif ?? []).filter((x) => x.min >= 3).sort((a, b) => b.min - a.min).map((x) =>
+    `<label><input type="checkbox" data-htout="${g.game_id}:${x.player_id}" ${outs.includes(x.player_id) ? "checked" : ""}> ${esc(x.name)}</label>`).join("")}</div>`).join("");
+  const done = g.status === "final";
+  const act = done ? { m: (g.home_score - g.away_score) - (snap.h1h - snap.h1a), t: (g.home_score + g.away_score) - (snap.h1h + snap.h1a) } : null;
+  const lineRow = done ? (line ? `<p class="meta">Your DraftKings 2nd-half line: ${esc(htLineText(g, line))}${lean ? ` → ${htGradeText(g, line)}` : ""}</p>` : "")
+    : `<div class="ht-line">DraftKings 2nd half: <label>${esc(hm)} spread <input type="text" inputmode="decimal" size="5" data-htline="${g.game_id}" data-k="spread" value="${line?.spread ?? ""}" placeholder="-2.5"></label>
+       <label>Total <input type="text" inputmode="decimal" size="6" data-htline="${g.game_id}" data-k="total" value="${line?.total ?? ""}" placeholder="112.5"></label>
+       ${lean ? `<span class="ht-gap">${lean.sp != null ? `<span class="${Math.abs(lean.sp) > HT_GAP ? "hot" : ""}">model ${fmt(Math.abs(lean.sp), 1)} pts more on ${esc(lean.sp > 0 ? hm : aw)}</span>` : ""}${lean.tot != null ? `<span class="${Math.abs(lean.tot) > HT_GAP ? "hot" : ""}">total ${fmt(Math.abs(lean.tot), 1)} ${lean.tot > 0 ? "higher" : "lower"}</span>` : ""}</span>` : ""}</div>`;
+  return `<div class="htbox ${glow && !done ? "gap" : ""}">
+    ${glow && !done ? `<div class="gapflag">⚡ ${esc(htLeanText(g, line, lean))}</div>` : ""}
+    <h4>${done ? "Halftime projection vs. how it went" : "Halftime projection"} <span class="na">at the half: ${esc(aw)} ${snap.h1a}, ${esc(hm)} ${snap.h1h}</span></h4>
+    <p><strong>2nd half:</strong> ${esc(aw)} ${fmt(p.away2, 1)}, ${esc(hm)} ${fmt(p.home2, 1)} (${esc(side(p.m2))}), total <strong>${fmt(p.t2, 1)}</strong>${done ? ` · <strong>actual:</strong> ${esc(act.m === 0 ? "even" : `${act.m > 0 ? hm : aw} by ${Math.abs(act.m)}`)}, total ${act.t}` : ""}</p>
+    ${done ? "" : `<p><strong>Final:</strong> ${esc(aw)} ${fmt(p.fa, 0)}, ${esc(hm)} ${fmt(p.fh, 0)} · ${esc(hm)} <strong>${Math.round(100 * p.pwin)}%</strong> / ${esc(aw)} ${Math.round(100 * (1 - p.pwin))}% to win</p>`}
+    ${fouls.length ? `<p class="meta">3+ fouls at the half: ${fouls.join(", ")}. Not in the projection (there's no first-half foul data stored to test it on).</p>` : ""}
+    ${snap.pace_ok ? "" : `<p class="meta">Pace part left out: the page wasn't open during halftime to save the first-half box score.</p>`}
+    ${lineRow}
+    ${done ? "" : `<details class="ht-outs"><summary>Anyone out for the 2nd half?${outs.length ? ` (${outs.length} ticked)` : ""}</summary><p class="meta">Tick a player who left hurt or was ejected; the second half is redone without him, the same way as the What if… toggles.</p><div class="wi-teams">${roster}</div></details>`}
+    <p class="fine">From the pregame projection, the halftime lead (leads shrink a little) and first-half pace. Typical miss: about ${fmt(S.sims.halftime.check?.total_mae ?? 10, 0)} points on the second-half total and ${fmt(S.sims.halftime.check?.margin_mae ?? 8, 0)} on the margin. Second half includes overtime.</p>
+  </div>`;
+}
+function htLean(line) {
+  const out = {};
+  if (line.spread != null && line.m2 != null) out.sp = line.m2 + line.spread;        // + = model likes home more than the line
+  if (line.total != null && line.t2 != null) out.tot = line.t2 - line.total;
+  return Object.keys(out).length ? out : null;
+}
+function htLineText(g, line) {
+  const parts = [];
+  if (line.spread != null) parts.push(`${abbr(g.home_team_id)} ${line.spread > 0 ? "+" : ""}${fmt(line.spread, 1)}`);
+  if (line.total != null) parts.push(`total ${fmt(line.total, 1)}`);
+  return parts.join(", ");
+}
+function htLeanText(g, line, lean) {
+  const parts = [];
+  if (lean.sp != null && Math.abs(lean.sp) > HT_GAP) {
+    const home = lean.sp > 0, l = home ? line.spread : -line.spread;
+    parts.push(`2nd-half spread: model leans ${abbr(home ? g.home_team_id : g.away_team_id)} ${l > 0 ? "+" : ""}${fmt(l, 1)} by ${fmt(Math.abs(lean.sp), 1)} pts`);
+  }
+  if (lean.tot != null && Math.abs(lean.tot) > HT_GAP) parts.push(`2nd-half total: model leans ${lean.tot > 0 ? "over" : "under"} ${fmt(line.total, 1)} by ${fmt(Math.abs(lean.tot), 1)} pts`);
+  return parts.join(" · ");
+}
+function htGrade(line) {
+  // each of spread and total: won / lost / push for the model's side, once the final and halftime scores are known
+  const snap = line.h1h != null ? line : null, f = line.final; if (!snap || !f) return null;
+  const am = (f.hs - f.as) - (snap.h1h - snap.h1a), at = (f.hs + f.as) - (snap.h1h + snap.h1a);
+  const lean = htLean(line) ?? {}, out = {};
+  if (lean.sp != null && Math.abs(lean.sp) >= 0.5) {
+    const cover = am + line.spread;                                                 // home side vs the line
+    const r = cover === 0 ? "push" : (cover > 0) === (lean.sp > 0) ? "won" : "lost";
+    out.spread = { result: r, gap: Math.abs(lean.sp), side: lean.sp > 0 ? "home" : "away" };
+  }
+  if (lean.tot != null && Math.abs(lean.tot) >= 0.5) {
+    const r = at === line.total ? "push" : (at > line.total) === (lean.tot > 0) ? "won" : "lost";
+    out.total = { result: r, gap: Math.abs(lean.tot), side: lean.tot > 0 ? "over" : "under" };
+  }
+  out.am = am; out.at = at;
+  return out;
+}
+function htGradeText(g, line) {
+  const r = htGrade(line); if (!r) return "result pending";
+  const w = { won: "won", lost: "lost", push: "push" };
+  return [r.spread && `spread ${w[r.spread.result]}`, r.total && `total ${w[r.total.result]}`].filter(Boolean).join(", ") || "too close to grade";
+}
+function bindHalftime(root) {
+  root.querySelectorAll("input[data-htline]").forEach((inp) => {
+    const card = inp.closest(".game");
+    inp.addEventListener("focus", () => card?.classList.add("editing"));
+    inp.addEventListener("blur", () => setTimeout(() => { if (!card?.contains(document.activeElement)) card?.classList.remove("editing"); }, 50));
+    inp.addEventListener("change", () => {
+      const gid = inp.dataset.htline, g = (S.schedule?.[S.day]?.games ?? []).find((x) => x.game_id === gid);
+      const s = S.simByGame?.[gid], snap = KV.get("htSnap", {})[gid];
+      const lines = { ...KV.get("htLines", {}) };
+      const cur = { ...(lines[gid] ?? {}) };
+      const v = inp.value.trim().replace(/^pk$/i, "0").replace("−", "-");
+      cur[inp.dataset.k] = v === "" ? null : (Number.isFinite(parseFloat(v)) ? parseFloat(v) : cur[inp.dataset.k]);
+      const p = g && htCalc(g, s, snap, KV.get("htOuts", {})[gid] ?? []);
+      if (p) Object.assign(cur, { m2: +p.m2.toFixed(2), t2: +p.t2.toFixed(2), h1h: snap.h1h, h1a: snap.h1a, home_team_id: g.home_team_id, away_team_id: g.away_team_id, game_date: snap.game_date, at: Date.now() });
+      if (cur.spread == null && cur.total == null) delete lines[gid]; else lines[gid] = cur;
+      KV.set("htLines", lines);
+      card?.classList.remove("editing");
+      renderGames();
+    });
+  });
+  root.querySelectorAll("input[data-htout]").forEach((b) => b.addEventListener("change", () => {
+    const [gid, pid] = b.dataset.htout.split(":");
+    const all = { ...KV.get("htOuts", {}) }, cur = new Set(all[gid] ?? []);
+    if (b.checked) cur.add(+pid); else cur.delete(+pid);
+    all[gid] = [...cur]; KV.set("htOuts", all);
+    // a line already entered keeps the projection it is compared with up to date
+    const lines = KV.get("htLines", {});
+    if (lines[gid]) {
+      const g = (S.schedule?.[S.day]?.games ?? []).find((x) => x.game_id === gid);
+      const p = g && htCalc(g, S.simByGame?.[gid], KV.get("htSnap", {})[gid], all[gid]);
+      if (p) KV.set("htLines", { ...lines, [gid]: { ...lines[gid], m2: +p.m2.toFixed(2), t2: +p.t2.toFixed(2) } });
+    }
+    renderGames();
+    document.querySelector(`#g-${gid} details.ht-outs`)?.setAttribute("open", "");
+  }));
+}
+function renderHtTracker() {
+  const el = $("#ht-track"); if (!el) return;
+  const h = S.sims?.halftime, lines = KV.get("htLines", {});
+  const sched = ["yesterday", "today"].flatMap((k) => S.schedule?.[k]?.games ?? []);
+  // pick up final scores the live feed didn't catch (page closed when the game ended)
+  let fixed = false; const upd = { ...lines };
+  for (const [gid, l] of Object.entries(lines)) {
+    if (l.final) continue;
+    const g = sched.find((x) => x.game_id === gid && x.status === "final");
+    const r = (h?.recent ?? []).find((x) => x.game_id === gid);
+    if (g) { upd[gid] = { ...l, final: { hs: g.home_score, as: g.away_score } }; fixed = true; }
+    else if (r) { upd[gid] = { ...l, final: { hs: r.half_home + (r.act_total2 + r.act_margin2) / 2, as: r.half_away + (r.act_total2 - r.act_margin2) / 2 } }; fixed = true; }
+  }
+  if (fixed) KV.set("htLines", upd);
+  const rows = [];
+  for (const [gid, l] of Object.entries(fixed ? upd : lines)) {
+    const r = htGrade(l), lean = htLean(l) ?? {};
+    for (const mk of ["spread", "total"]) {
+      if (l[mk] == null || lean[mk === "spread" ? "sp" : "tot"] == null) continue;
+      const gr = r?.[mk];
+      const gap = Math.abs(lean[mk === "spread" ? "sp" : "tot"]);
+      rows.push({ gid, l, mk, gap, res: gr?.result ?? (l.final ? "close" : "pending"), side: gr?.side ?? (mk === "spread" ? (lean.sp > 0 ? "home" : "away") : (lean.tot > 0 ? "over" : "under")), am: r?.am, at: r?.at });
+    }
+  }
+  rows.sort((a, b) => String(b.l.game_date ?? "").localeCompare(String(a.l.game_date ?? "")) || b.gid.localeCompare(a.gid));
+  const unit = (res) => res === "won" ? 100 / 110 : res === "lost" ? -1 : 0;
+  const rec = (sub) => { const w = sub.filter((r) => r.res === "won").length, l = sub.filter((r) => r.res === "lost").length, p = sub.filter((r) => r.res === "push").length;
+    return `${w}-${l}${p ? `-${p}` : ""}, ${(() => { const u = sub.reduce((a, r) => a + unit(r.res), 0); return `${u > 0 ? "+" : ""}${fmt(u, 2)}`; })()} units`; };
+  const big = rows.filter((r) => r.gap > HT_GAP);
+  const c = h?.check;
+  const nm = (t) => esc(abbr(t));
+  const sideTxt = (r) => r.mk === "spread" ? `${nm(r.side === "home" ? r.l.home_team_id : r.l.away_team_id)} ${(() => { const v = r.side === "home" ? r.l.spread : -r.l.spread; return `${v > 0 ? "+" : ""}${fmt(v, 1)}`; })()}` : `${r.side === "over" ? "Over" : "Under"} ${fmt(r.l.total, 1)}`;
+  const actTxt = (r) => r.am == null ? "—" : r.mk === "spread" ? (r.am === 0 ? "tie" : `${nm(r.am > 0 ? r.l.home_team_id : r.l.away_team_id)} by ${Math.abs(r.am)}`) : `${r.at} pts`;
+  const word = { won: "✓ Won", lost: "✗ Lost", push: "Push", pending: "pending", close: "too close" };
+  const table = rows.length ? `<div class="table-wrap"><table class="rctab"><thead><tr><th class="l">Date</th><th class="l">Game</th><th class="l">Model's side</th><th>Gap</th><th>2nd half</th><th>Result</th><th>Units</th></tr></thead><tbody>${rows.map((r) =>
+    `<tr class="${r.gap > HT_GAP ? "hl" : ""}"><td class="l">${esc(fmtDay(r.l.game_date ?? ""))}</td><td class="l">${nm(r.l.away_team_id)} at ${nm(r.l.home_team_id)}</td><td class="l"><strong>${sideTxt(r)}</strong>${r.gap > HT_GAP ? " ⚡" : ""}</td><td>${fmt(r.gap, 1)}</td><td>${actTxt(r)}</td><td class="${r.res}">${word[r.res]}</td><td>${["won", "lost", "push"].includes(r.res) ? (unit(r.res) > 0 ? "+" : "") + fmt(unit(r.res), 2) : ""}</td></tr>`).join("")}</tbody></table></div>`
+    : `<p class="meta">No second-half lines entered yet. At halftime, type DraftKings' 2nd-half spread and total into the box on the game card.</p>`;
+  el.hidden = false;
+  const wasOpen = el.open;
+  el.innerHTML = `<summary>🕐 <strong>Halftime projections tracker:</strong> ${rows.length ? `your 2nd-half lines ${rec(rows.filter((r) => r.res !== "pending"))}${big.length ? `; ⚡ more than ${HT_GAP} apart ${rec(big.filter((r) => r.res !== "pending"))}` : ""}` : "no lines entered yet"}${c?.n ? ` · model accuracy over ${c.n} games` : ""}</summary>
+    ${c?.n ? `<p class="fine"><strong>How the halftime projection has done</strong> (${c.n} games since ${esc(fmtDay(c.since))}, each projected with numbers fitted only on earlier days): typical miss <strong>${fmt(c.total_mae, 1)}</strong> points on the second-half total (pregame projection alone: ${fmt(c.total_mae_pregame, 1)}) and <strong>${fmt(c.margin_mae, 1)}</strong> on the margin (pregame alone: ${fmt(c.margin_mae_pregame, 1)}). The team ahead by the halftime projection won ${Math.round(100 * c.halftime_favorite_won)}% of the time. The halftime info adds only a little; the pregame projection does most of the work.</p>` : ""}
+    <p class="fine"><strong>Your 2nd-half lines</strong>: the DraftKings 2nd-half spreads and totals you typed in at halftime, graded on the second half including overtime. Units assume 1 unit on the model's side at −110. Saved in this browser only, so lines typed on your phone show up on your phone. Not betting advice.</p>
+    ${table}`;
+  el.open = wasOpen;
 }
 // Tracker for the highlighted games: every finished game where the model and DraftKings' last pregame line
 // were more than 3.5 apart, graded, with units as if each side were a 1-unit bet at -110 (since Dec 25, 2026).
@@ -1526,12 +1781,13 @@ async function liveTick() {
         if (s.ok) { LIVE.box[e.id] = await s.json(); LIVE.boxAt[e.id] = e.status.type.state === "post" ? "final" : Date.now(); }
       } catch (_) { /* keep the last box score */ }
     }));
+    const htNew = htSaveSnaps();
     LIVE.day = buildLiveDay();
     LIVE.updated = new Date(); LIVE.errors = 0;
     renderRail();
     const view = location.hash.slice(1) || "games";
-    if (view === "games" && changed) {
-      if (!document.querySelector("#games .game.open")) renderGames();
+    if (view === "games" && (changed || htNew)) {
+      if (!document.querySelector("#games .game.open, #games .game.editing")) renderGames();
       else patchGameScores();      // keep an open simulation or rotation panel open
     }
     dayOptions();
