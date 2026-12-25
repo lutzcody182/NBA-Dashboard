@@ -174,13 +174,29 @@ def build(conn, season: str, games: list, proj: dict, ratings_payload: dict) -> 
         if h not in est["teams"] or a not in est["teams"]:
             continue
         pj = proj_by_game.get(g["game_id"], {}).get("teams", {})
-        minutes, roster = {}, {}
+        minutes, roster, whatif = {}, {}, {}
         for t in (h, a):
             players = pj.get(str(t), {}).get("players", [])
             mins = {p["player_id"]: (p["expected_min"] if p.get("expected_min") is not None else p["min"])
                     for p in players}
             mins = {p: v for p, v in mins.items() if v and v > 0}
             minutes[t] = mins
+            # what-if toggles on the page: each player's ratings, tonight's minutes and his usual minutes
+            # (for players ruled out), so the page can redo the roster adjustment without a new run
+            pg_t = hist.pg[(hist.pg.season_id == season) & (hist.pg.team_id == t) & (hist.pg.game_date < g["game_date"])]
+            usual = (pg_t.sort_values("game_date").groupby("player_id").tail(10)
+                     .groupby("player_id").seconds.mean() / 60).to_dict()
+            wi = []
+            for p in players:
+                pid = p["player_id"]
+                now, us = mins.get(pid, 0.0), usual.get(pid, 0.0) or 0.0
+                if now < 3 and (us < 8 or p.get("status") in ("available", "unknown")):
+                    continue
+                o_, d_, _ = ratings.get(pid, (repl[0], repl[1], 0))
+                wi.append({"player_id": int(pid), "name": names.get(pid, p.get("name", str(pid))),
+                           "o": round(float(o_), 3), "d": round(float(d_), 3), "min": round(float(now), 1),
+                           "usual": round(float(us), 1), "status": p.get("status")})
+            whatif[t] = wi
             base = hist.base(t, g["game_date"], ratings, repl)
             roster[t] = GM.roster_effect(mins, base, ratings, repl, cal.get("roster_scale", 0.0))
         res = ctx.predict(g["game_id"], h, a, bool(g.get("neutral_site")), roster=roster, keep=True,
@@ -228,6 +244,7 @@ def build(conn, season: str, games: list, proj: dict, ratings_payload: dict) -> 
                 "roster_effect": {"offense": round(roster[t][0], 2), "defense": round(roster[t][1], 2)},
                 "shot_quality": {k: round(v, 4) for k, v in sq[t]["off"].items()},
                 "players": players,
+                "whatif": whatif.get(t, []),
             }
         # Totals recalibration: both teams move by half, so spreads and win chances stay put. Player points
         # above keep the simulation's own team points (they showed no bias, so they are not moved).
@@ -255,6 +272,8 @@ def build(conn, season: str, games: list, proj: dict, ratings_payload: dict) -> 
             "margin_hist": _histogram(res["_margin"]),
             "inputs": {k: (round(v, 3) if isinstance(v, float) else v) for k, v in res["inputs"].items()},
             "teams": team_out, "n_sims": res["n_sims"],
+            "whatif_scale": round(float(cal.get("roster_scale", 0.0)), 3),
+            "whatif_repl": [round(float(repl[0]), 3), round(float(repl[1]), 3)],
         })
     return {
         "generated_at": utc_now_iso(), "season": season, "calibration_season": m,
