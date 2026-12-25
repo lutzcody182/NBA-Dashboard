@@ -182,6 +182,25 @@ td.name small { color: var(--muted); margin-left: 6px; }
 .linerec strong { color: var(--text); font-variant-numeric: tabular-nums; }
 .lres { margin-top: 8px; padding: 7px 10px; border: 1px solid var(--line); border-radius: 6px; font-size: 13px; color: var(--muted); }
 .lres .lrow { display: flex; flex-wrap: wrap; gap: 4px 14px; }
+/* win-probability chart on finished games, Season tab, what-if toggles (since Dec 25, 2026) */
+.wp { margin-top: 8px; border: 1px solid var(--line); border-radius: 6px; padding: 6px 10px; font-size: 13px; color: var(--muted); }
+.wp summary { cursor: pointer; }
+.wp summary strong, .wp p strong { color: var(--text); }
+.wp svg, .sea-cards svg { display: block; width: 100%; max-width: 760px; height: auto; margin-top: 6px; }
+.wp .swings { margin: 4px 0 0; padding-left: 18px; }
+.seeds { display: inline-flex; gap: 1px; vertical-align: middle; }
+.seeds i { width: 7px; height: 14px; background: var(--accent); border-radius: 1px; }
+.seeds i.pi { background: var(--sim-away); }
+.sea-cards { display: grid; grid-template-columns: repeat(auto-fit, minmax(320px, 1fr)); gap: 12px; margin-bottom: 14px; }
+.sea-cards .panel h3 { margin-top: 0; }
+.whatif { grid-column: 1 / -1; border: 1px solid var(--line); border-radius: 6px; padding: 8px 12px; }
+.whatif .wi-teams { display: grid; grid-template-columns: repeat(auto-fit, minmax(240px, 1fr)); gap: 6px 18px; }
+.whatif input { accent-color: var(--accent); }
+.whatif label { display: flex; gap: 6px; align-items: center; font-size: 13px; padding: 2px 0; cursor: pointer; }
+.whatif label .x { color: var(--muted); margin-left: auto; font-variant-numeric: tabular-nums; }
+.whatif label.off span:first-of-type { text-decoration: line-through; color: var(--muted); }
+.whatif .wi-out { margin: 8px 0 0; font-size: 14px; }
+.whatif .wi-out strong { font-variant-numeric: tabular-nums; }
 .lres strong { color: var(--text); font-variant-numeric: tabular-nums; }
 .dtypes { display: grid; grid-template-columns: 1fr 1fr; gap: 6px 14px; padding: 8px 14px 10px; font-size: 12.5px; color: var(--muted); border-top: 1px solid var(--line); }
 .dtypes strong { color: var(--text); font-weight: 600; }
@@ -499,6 +518,7 @@ p.sec-sub { color: var(--muted); font-size: 13px; margin: 0 0 10px; max-width: 8
     <button class="tab" role="tab" data-view="daily" aria-selected="false">Daily</button>
     <button class="tab" role="tab" data-view="leaders" aria-selected="false">Leaders</button>
     <button class="tab" role="tab" data-view="teams" aria-selected="false">Teams</button>
+    <button class="tab" role="tab" data-view="season" aria-selected="false">Season</button>
     <button class="tab" role="tab" data-view="lineups" aria-selected="false">Lineups</button>
     <button class="tab" role="tab" data-view="lab" aria-selected="false">Analytics</button>
     <button class="tab" role="tab" data-view="quads" aria-selected="false">Quadrants</button>
@@ -715,6 +735,20 @@ p.sec-sub { color: var(--muted); font-size: 13px; margin: 0 0 10px; max-width: 8
       </div>
     </div>
     <div id="lab-body"></div>
+  </section>
+
+  <!-- Season: playoff odds, schedule strength, luck, hot and cold, clutch, recent games' win chance (since Dec 25, 2026) -->
+  <section class="view" id="view-season" hidden>
+    <h2>Season</h2>
+    <p class="sub">The season so far and where it's heading, from the same game model as the projections. For fun and context, not betting advice.</p>
+    <div class="controls">
+      <div class="seg wrap" role="group" aria-label="Topic" id="sea-topic">
+        <button data-t="odds" aria-pressed="true">Playoff odds</button><button data-t="sos" aria-pressed="false">Schedule strength</button>
+        <button data-t="luck" aria-pressed="false">Luck index</button><button data-t="hot" aria-pressed="false">Hot and cold</button>
+        <button data-t="clutch" aria-pressed="false">Clutch leaderboard</button><button data-t="wp" aria-pressed="false">Wildest games</button>
+      </div>
+    </div>
+    <div id="sea-body"></div>
   </section>
 
   <!-- Quadrants -->
@@ -956,6 +990,7 @@ function renderGames() {
       ${defTypes(g)}
       ${simStrip(g)}
       ${lineResult(g)}
+      ${wpBox(g)}
       ${rotSummary(g)}
       <div class="game-foot"><span>Ranks out of 30, ${games}</span><span class="foot-btns">${["live", "final"].includes(g.status) ? `<button data-box="${g.game_id}">Box score</button> ` : ""}${S.simByGame[g.game_id] ? `<button data-sim="${g.game_id}" aria-expanded="false">Show simulation</button> ` : ""}<button data-roster="${g.game_id}" aria-expanded="false">${S.projByGame[g.game_id] ? "Show rotations" : "Show rosters"}</button></span></div>
       <div class="simpanel" id="s-${g.game_id}" hidden></div>
@@ -970,7 +1005,7 @@ function renderGames() {
     panel.hidden = !open; b.setAttribute("aria-expanded", String(open)); b.textContent = open ? "Hide simulation" : "Show simulation";
     const card = panel.closest(".game");
     card.classList.toggle("open", open || !document.getElementById("r-" + b.dataset.sim).hidden);
-    if (open) panel.innerHTML = simPanel(S.simByGame[b.dataset.sim]);
+    if (open) { panel.innerHTML = simPanel(S.simByGame[b.dataset.sim]); bindWhatIf(panel, S.simByGame[b.dataset.sim]); }
   }));
   box.querySelectorAll("button[data-roster]").forEach((b) => b.addEventListener("click", () => {
     const panel = document.getElementById("r-" + b.dataset.roster);
@@ -1118,6 +1153,7 @@ function simPanel(s) {
   return `<div><h4>How ${s.n_sims.toLocaleString()} simulated games ended</h4><div class="hist">${histSvg(s)}</div>
       <p class="meta">${hm} wins ${Math.round(100 * s.home_win)}% of them. Middle 80% of margins: ${mq["0.1"] < 0 ? `${aw} by ${fmt(-mq["0.1"], 0)}` : `${hm} by ${fmt(mq["0.1"], 0)}`} to ${mq["0.9"] < 0 ? `${aw} by ${fmt(-mq["0.9"], 0)}` : `${hm} by ${fmt(mq["0.9"], 0)}`}. Total points ${q(s.total_q)}. Overtime in ${fmt(100 * s.overtime, 1)}%. ${blowoutText(s)}</p></div>
     <div><h4>What moves it</h4>${moves}<p class="meta">Starting point: each team's shot mix, make rates, turnovers, free throws and rebounding so far, shrunk by learned amounts and matched offense against defense. Who's playing compares tonight's expected minutes with the lineups those numbers came from, valued with the player ratings.</p></div>
+    ${whatIfBlock(s)}
     <div style="grid-column:1/-1">${zoneMatchup(s.away_team_id, s.home_team_id)}</div>
     <div>${players(s.away_team_id)}</div><div>${players(s.home_team_id)}</div>
     <p class="meta" style="grid-column:1/-1">Player lines are averages. Each team's expected shots, free throws, rebounds, assists and turnovers are split among its players by minutes and usage, so when a player sits, his share goes to teammates in proportion to their own usage (or more than that for high-usage players, where the data says so).</p>`;
@@ -3930,6 +3966,272 @@ async function renderScorecard() {
 // ---------- navigation ----------
 // The Bets, Recommended Bets and Props tabs were removed Nov 27, 2026, after the picks model was retired.
 // Their sections stay in the page, unreachable, so old links (#bets, #recs, #props) land on Games instead.
+// ---------- what-if injury toggles (since Dec 25, 2026) ----------
+// Redoes the model's "who's playing" step in the page: each player's offense and defense ratings weighted by
+// minutes (a player taken out hands his minutes to teammates in proportion to their own; one put back gets his
+// usual minutes). The change moves each team's points per 100 by the same scale the model uses, at the game's pace.
+// It skips the rest of a full run (usage shares, re-simulating), so it is a close estimate, not a new projection.
+function normCdf(x) { // Abramowitz-Stegun erf
+  const t = 1 / (1 + 0.3275911 * Math.abs(x) / Math.SQRT2);
+  const y = 1 - (((((1.061405429 * t - 1.453152027) * t) + 1.421413741) * t - 0.284496736) * t + 0.254829592) * t * Math.exp(-x * x / 2);
+  return x >= 0 ? (1 + y) / 2 : (1 - y) / 2;
+}
+function normInv(p) {
+  p = Math.min(Math.max(p, 1e-6), 1 - 1e-6);
+  let lo = -8, hi = 8;
+  for (let i = 0; i < 60; i++) { const m = (lo + hi) / 2; if (normCdf(m) < p) lo = m; else hi = m; }
+  return (lo + hi) / 2;
+}
+function whatIfBlock(s) {
+  const hw = s.teams?.[s.home_team_id]?.whatif, aw = s.teams?.[s.away_team_id]?.whatif;
+  if (!hw?.length || !aw?.length || !s.whatif_scale) return "";
+  const team = (tid) => {
+    const list = s.teams[tid].whatif.slice().sort((a, b) => (b.min || b.usual) - (a.min || a.usual));
+    return `<div><h4 style="margin:4px 0">${esc(S.teamById[tid]?.name ?? abbr(tid))}</h4>${list.map((p) => {
+      const on = p.min >= 3;
+      const tag = on ? `${fmt(p.min, 0)} min tonight` : `${esc(p.status ?? "out")}, usually ${fmt(p.usual, 0)} min`;
+      return `<label class="${on ? "" : "off"}"><input type="checkbox" data-wi="${tid}:${p.player_id}" ${on ? "checked" : ""}><span>${esc(p.name)}</span><span class="x">${tag}</span></label>`;
+    }).join("")}</div>`;
+  };
+  return `<div class="whatif"><h4>What if… <span class="na" style="font-weight:400">tick or untick players to see how the projection moves</span></h4>
+    <div class="wi-teams">${team(s.away_team_id)}${team(s.home_team_id)}</div>
+    <p class="wi-out" data-wi-out>${whatIfText(s, s.margin, s.total, s.home_win, null)}</p>
+    <p class="meta">A quick estimate in the page from the player ratings and minutes, the same way the model adjusts for who's playing; it doesn't re-run the simulations or the stat projections. <button type="button" data-wi-reset>Reset</button></p></div>`;
+}
+function whatIfText(s, margin, total, hwin, base) {
+  const hm = abbr(s.home_team_id), aw = abbr(s.away_team_id);
+  const sp = Math.abs(margin) < 0.25 ? "Even" : `${margin > 0 ? hm : aw} by ${fmt(Math.abs(margin), 1)}`;
+  const main = `<strong>${esc(sp)}</strong>, total <strong>${fmt(total, 1)}</strong>, ${aw} <strong>${Math.round(100 * (1 - hwin))}%</strong> / ${hm} <strong>${Math.round(100 * hwin)}%</strong>`;
+  if (!base) return `Model's projection: ${main}.`;
+  const dm = margin - s.margin, dt = total - s.total;
+  const moved = Math.abs(dm) < 0.05 && Math.abs(dt) < 0.05 ? "no change" : `${signed(dm, 1)} to ${hm}'s margin, ${signed(dt, 1)} total points`;
+  return `With your changes: ${main} <span class="na">(${moved}; model: ${esc(spreadText(s))}, ${fmt(s.total, 1)})</span>.`;
+}
+const WHATIF_MARGIN = 0.8;
+function whatIfCalc(s, state) {
+  const scale = s.whatif_scale, pace = s.inputs?.pace ?? 98;
+  const floor = (list, useNew) => {
+    let tot = 0, o = 0, d = 0;
+    for (const p of list) {
+      const on = useNew ? state[p.player_id] : p.min >= 3;
+      if (!on) continue;
+      const m = useNew ? (p.min >= 3 ? p.min : p.usual) : p.min;
+      tot += m; o += m * p.o; d += m * p.d;
+    }
+    return tot ? [5 * o / tot, 5 * d / tot] : [0, 0];
+  };
+  const delta = (tid) => {
+    const list = s.teams[tid].whatif, a = floor(list, false), b = floor(list, true);
+    return [scale * (b[0] - a[0]), scale * (b[1] - a[1])];
+  };
+  const H = delta(s.home_team_id), A = delta(s.away_team_id);
+  const dh = pace / 100 * (H[0] - A[1]), da = pace / 100 * (A[0] - H[1]);
+  // checked against full re-runs of the simulation: totals move one for one, margins about 0.8 as much
+  // (big leads ease off late in games, which the simulation's lead effect captures)
+  const dm = WHATIF_MARGIN * (dh - da);
+  const margin = s.margin + dm, total = s.total + dh + da;
+  const sd = s.margin_sd || 13.5;
+  const hwin = normCdf(normInv(s.home_win) + dm / sd);
+  return { margin, total, hwin };
+}
+function bindWhatIf(panel, s) {
+  const out = panel.querySelector("[data-wi-out]"); if (!out) return;
+  const boxes = [...panel.querySelectorAll("input[data-wi]")];
+  const update = () => {
+    const state = {};
+    boxes.forEach((b) => { state[+b.dataset.wi.split(":")[1]] = b.checked; b.closest("label").classList.toggle("off", !b.checked); });
+    const changed = boxes.some((b) => b.checked !== b.defaultChecked);
+    if (!changed) { out.innerHTML = whatIfText(s, s.margin, s.total, s.home_win, null); return; }
+    const r = whatIfCalc(s, state);
+    out.innerHTML = whatIfText(s, r.margin, r.total, r.hwin, true);
+  };
+  boxes.forEach((b) => b.addEventListener("change", update));
+  panel.querySelector("[data-wi-reset]")?.addEventListener("click", () => { boxes.forEach((b) => { b.checked = b.defaultChecked; }); update(); });
+}
+
+// ---------- win probability through finished games (since Dec 25, 2026) ----------
+function wpSvg(x, opts = {}) {
+  const W = opts.w ?? 640, H = opts.h ?? 150, padL = 34, padR = 8, padT = 10, padB = 18;
+  const end = x.series[x.series.length - 1][0] || 2880;
+  const X = (t) => padL + (W - padL - padR) * t / end, Y = (p) => padT + (H - padT - padB) * (1 - p);
+  const pts = x.series.map(([t, p]) => [X(t), Y(p)]);
+  // step line: the chance holds until the next score
+  let d = `M${pts[0][0].toFixed(1)},${pts[0][1].toFixed(1)}`;
+  for (let i = 1; i < pts.length; i++) d += `H${pts[i][0].toFixed(1)}V${pts[i][1].toFixed(1)}`;
+  const mid = Y(0.5);
+  const grid = [720, 1440, 2160, 2880].filter((t) => t < end).map((t) => `<line x1="${X(t)}" x2="${X(t)}" y1="${padT}" y2="${H - padB}" stroke="var(--line)"/>`).join("")
+    + [0, 720, 1440, 2160].map((t, i) => `<text x="${X(t) + 4}" y="${H - 5}" fill="var(--muted)" font-size="10">Q${i + 1}</text>`).join("")
+    + (end > 2880 ? `<text x="${X(2880) + 4}" y="${H - 5}" fill="var(--muted)" font-size="10">OT</text>` : "");
+  const id = ("wpc" + x.home_team_id + Math.round(end) + (opts.key ?? "")).replace(/[^A-Za-z0-9_-]/g, "");
+  const swings = (x.swings ?? []).map((sw) => {
+    const i = x.series.findIndex((q) => q[0] === sw.t);
+    return i < 0 ? "" : `<circle cx="${pts[i][0]}" cy="${pts[i][1]}" r="3.5" fill="none" stroke="var(--text)" stroke-width="1.2"><title>${esc(sw.text)}: ${esc(abbr(sw.team_id))} win chance +${Math.round(100 * sw.swing)}%</title></circle>`;
+  }).join("");
+  return `<svg viewBox="0 0 ${W} ${H}" role="img" aria-label="Win chance through the game">
+    <defs><clipPath id="${id}a"><rect x="0" y="0" width="${W}" height="${mid}"/></clipPath><clipPath id="${id}b"><rect x="0" y="${mid}" width="${W}" height="${H}"/></clipPath></defs>
+    ${grid}<line x1="${padL}" x2="${W - padR}" y1="${mid}" y2="${mid}" stroke="var(--muted)" stroke-dasharray="3 3"/>
+    <text x="2" y="${padT + 8}" fill="var(--accent)" font-size="10">${esc(abbr(x.home_team_id))}</text>
+    <text x="2" y="${H - padB}" fill="var(--sim-away)" font-size="10">${esc(abbr(x.away_team_id))}</text>
+    <text x="2" y="${mid + 3}" fill="var(--muted)" font-size="9">50%</text>
+    <path d="${d}" fill="none" stroke="var(--accent)" stroke-width="1.6" clip-path="url(#${id}a)"/>
+    <path d="${d}" fill="none" stroke="var(--sim-away)" stroke-width="1.6" clip-path="url(#${id}b)"/>${swings}</svg>`;
+}
+function wpSummary(x) {
+  const hm = abbr(x.home_team_id), aw = abbr(x.away_team_id);
+  const last = x.series[x.series.length - 1][1], winner = last > 0.5 ? hm : aw;
+  const fav = x.pre_wp >= 0.5 ? hm : aw;
+  return `${winner} won; its lowest win chance was <strong>${Math.round(100 * x.winner_low)}%</strong>. Pregame: ${fav} ${Math.round(100 * Math.max(x.pre_wp, 1 - x.pre_wp))}%. ${x.lead_changes} lead changes${x.ot ? ", overtime" : ""}.`;
+}
+function wpBox(g) {
+  if (g.status !== "final") return "";
+  const x = S.wp?.games?.[g.game_id]; if (!x) return "";
+  const sw = (x.swings ?? []).map((w) => `<li>${esc(w.text)}, ${wpClock(w.t)}: ${esc(abbr(w.team_id))} win chance +${Math.round(100 * w.swing)}%</li>`).join("");
+  return `<details class="wp"><summary>Win chance through the game: ${wpSummary(x)}</summary>${wpSvg(x, { key: g.game_id })}
+    ${sw ? `<p style="margin:6px 0 0">Biggest swings (circled):</p><ul class="swings">${sw}</ul>` : ""}
+    <p class="fine">${esc(S.wp.note ?? "")}</p></details>`;
+}
+function wpClock(t) {
+  const per = t <= 2880 ? Math.min(4, Math.floor(t / 720) + 1) : 5 + Math.floor((t - 2880) / 300);
+  const endP = per <= 4 ? per * 720 : 2880 + (per - 4) * 300;
+  const left = Math.max(0, Math.round(endP - t));
+  return `${per <= 4 ? "Q" + per : per === 5 ? "OT" : "OT" + (per - 4)} ${Math.floor(left / 60)}:${String(left % 60).padStart(2, "0")}`;
+}
+
+// ---------- Season tab (since Dec 25, 2026) ----------
+const SEA = { topic: "odds", conf: "East", hstat: "pts" };
+const pOdds = (v) => v == null ? "—" : v >= 0.995 && v < 1 ? ">99" : v > 0 && v < 0.005 ? "<1" : String(Math.round(100 * v));
+function seaTeams() { return Object.entries(S.season?.teams ?? {}).map(([t, v]) => ({ t, ...v })); }
+function seedStrip(r) {
+  const n = r.seeds?.length ?? 0;
+  return `<span class="seeds" title="Chance of each seed, 1 to 15">${(r.seeds ?? []).map((p, i) => `<i class="${i >= 6 && i < 10 ? "pi" : ""}" style="opacity:${Math.max(0.06, Math.min(1, p * 2.5)).toFixed(2)}" title="${i + 1} seed: ${pOdds(p)}%"></i>`).join("")}</span>`;
+}
+function seaOdds() {
+  const rows = seaTeams().filter((r) => r.conference === SEA.conf);
+  const seg = `<div class="seg" role="group" id="sea-conf">${["East", "West"].map((c) => `<button data-c="${c}" aria-pressed="${c === SEA.conf}">${c}</button>`).join("")}</div>`;
+  const t = labTable("sea-odds-" + SEA.conf, [
+    ["t", "Team", (r) => tname(r.t), () => 0],
+    ["rec", "Record", (r) => `${r.w}-${r.l}`, (r) => r.w - r.l],
+    ["pw", "Projected", (r) => `<strong>${fmt(r.proj_w, 0)}-${fmt(r.proj_l, 0)}</strong> <small style="color:var(--muted)">${r.w_p10}–${r.w_p90} W</small>`, (r) => r.proj_w, "Average final record across the simulated seasons; small numbers: middle 80% of win totals"],
+    ["sd", "Seeds 1–15", seedStrip, (r) => -(r.seeds ?? []).reduce((a, p, i) => a + p * i, 0), "Darker = more likely. Orange: playoffs outright (1–6), blue: play-in (7–10)"],
+    ["s1", "1 seed", (r) => `${pOdds(r.seed1)}%`, (r) => r.seed1],
+    ["t6", "Top 6", (r) => `${pOdds(r.top6)}%`, (r) => r.top6, "Straight into the playoffs"],
+    ["pi", "Play-in", (r) => `${pOdds(r.playin)}%`, (r) => r.playin, "Finishes 7th to 10th"],
+    ["po", "Playoffs", (r) => `<strong>${pOdds(r.playoffs)}%</strong>`, (r) => r.playoffs, "Top 6, or through the play-in"],
+    ["cf", "Conf. finals", (r) => `${pOdds(r.conf_finals)}%`, (r) => r.conf_finals],
+    ["fi", "Finals", (r) => `${pOdds(r.finals)}%`, (r) => r.finals],
+    ["ti", "Title", (r) => `<strong>${pOdds(r.title)}%</strong>`, (r) => r.title],
+    ["pr", "Strength", (r) => signed(r.power, 1), (r) => r.power, "Model's average margin against a typical team on a neutral court, healthy roster"],
+  ], rows, "pw");
+  return `<p class="sub">The rest of the regular season played out ${(S.season.sims ?? 0).toLocaleString()} times with the game model (team ratings, home court, rest and travel; healthy rosters, since injuries that far out are unknown), then the play-in and four best-of-seven rounds. Each simulated season also nudges every team's strength up or down a little, because ratings are uncertain over months. Ties are broken by coin flip, not the NBA's tiebreak rules. Updated every run.</p>
+    <div class="controls">${seg}</div>${t}`;
+}
+function seaSos() {
+  const sch = S.season?.schedule ?? {};
+  const rows = seaTeams().map((r) => ({ ...r, s: sch[r.t] ?? {} }));
+  const t = labTable("sea-sos", [
+    ["t", "Team", (r) => tname(r.t), () => 0],
+    ["c", "Conf.", (r) => esc(r.conference ?? ""), () => 0],
+    ["rec", "Record", (r) => `${r.w}-${r.l}`, (r) => r.w - r.l],
+    ["pl", "Played so far", (r) => `${signed(r.s.played, 1)} <small style="color:var(--muted)">#${r.s.played_rank ?? "—"}</small>`, (r) => r.s.played, "Average strength of opponents faced (points per game vs a typical team; + = tougher). Rank 1 = toughest"],
+    ["rm", "Still to play", (r) => `<strong>${signed(r.s.remaining, 1)}</strong> <small style="color:var(--muted)">#${r.s.remaining_rank ?? "—"}</small>`, (r) => r.s.remaining, "Average strength of the opponents left"],
+    ["gl", "Games left", (r) => r.s.games_left ?? "—", (r) => r.s.games_left],
+    ["hl", "Home games left", (r) => r.s.home_left ?? "—", (r) => r.s.home_left],
+    ["pr", "Own strength", (r) => signed(r.power, 1), (r) => r.power],
+  ], rows, "rm");
+  return `<p class="sub">Each opponent's strength is the model's neutral-court margin against a typical team, so +1.0 means facing a team about one point better than average each night, on average. A team with an easy schedule so far may be a bit worse than its record; a hard road ahead is built into the playoff odds.</p>${t}`;
+}
+function seaLuck() {
+  const lk = S.season?.luck ?? {};
+  const rows = Object.entries(lk).map(([t, v]) => ({ t, ...v }));
+  const t = labTable("sea-luck", [
+    ["t", "Team", (r) => tname(r.t), () => 0],
+    ["rec", "Record", (r) => `${r.w}-${r.l}`, (r) => r.w - r.l],
+    ["d", "Point diff / G", (r) => signed(r.diff, 1), (r) => r.diff],
+    ["ew", "Expected record", (r) => `${fmt(r.exp_w, 0)}-${fmt(r.games - r.exp_w, 0)}`, (r) => r.exp_w, "What points scored and allowed usually turn into (the Pythagorean formula)"],
+    ["wl", "Wins vs expected", (r) => `<strong class="${tone(r.win_luck, 1, 0.9)}">${signed(r.win_luck, 1)}</strong>`, (r) => r.win_luck, "+ = more wins than the scoring margin suggests (lucky); these tend to even out"],
+    ["cl", "Close games", (r) => `${r.close_w}-${r.close_l}`, (r) => r.close_w - r.close_l, "Games decided by 5 or fewer; records in these are mostly a coin flip over time"],
+    ["o3", "Opp. 3P%", (r) => r.opp3_pct == null ? "—" : `${pct(r.opp3_pct)}% <small style="color:var(--muted)">usual ${pct(r.opp3_norm)}%</small>`, (r) => r.opp3_pct, "What opponents shot from three against this team, and what those same shooters make on average"],
+    ["l3", "3PT luck, pts/G", (r) => `<span class="${tone(-r.opp3_luck, 1, 0.5)}">${signed(-r.opp3_luck, 1)}</span>`, (r) => -r.opp3_luck, "+ = opponents missed more threes than usual (good luck for this team). Defenses have little control over this"],
+  ], rows, "wl");
+  return `<p class="sub">Three kinds of luck that tend to fade: winning more (or less) than the point differential says, close-game records, and opponents' three-point shooting. A team high on all three is probably not as good as its record. The model already leans on margins and shot quality, not wins, so it treats this luck the same way. For shooting luck in more detail, see <a href="#lab" data-golab="luck">Analytics → Luck</a>.</p>${t}`;
+}
+function seaHot() {
+  const h = S.season?.hot; if (!h?.players?.length) return `<p class="pr-note">Not enough games with stored projections yet.</p>`;
+  const st = SEA.hstat, names = { pts: "Points", reb: "Rebounds", ast: "Assists", fg3m: "Threes" };
+  const rows = h.players.map((r) => ({ ...r, diff: r[st] - r[st + "_proj"] }));
+  const seg = `<div class="seg" role="group" id="sea-hstat">${Object.entries(names).map(([k, n]) => `<button data-s="${k}" aria-pressed="${k === st}">${n}</button>`).join("")}</div>`;
+  const cols = [
+    ["p", "Player", (r) => `${plink(r.player_id, r.name)} <small style="color:var(--muted)">${esc(abbr(r.team_id))}</small>`, () => 0],
+    ["g", "Games", (r) => r.games, (r) => r.games],
+    ["a", `${names[st]} / G`, (r) => fmt(r[st], 1), (r) => r[st]],
+    ["e", "Projected", (r) => fmt(r[st + "_proj"], 1), (r) => r[st + "_proj"], "Average of the model's pregame projections for those same games"],
+    ["d", "Above projection", (r) => `<strong class="${tone(r.diff, 1, 0.3)}">${signed(r.diff, 1)}</strong>`, (r) => r.diff],
+    ["m", "Min (proj.)", (r) => `${fmt(r.min, 1)} <small style="color:var(--muted)">(${fmt(r.min_proj, 1)})</small>`, (r) => r.min - r.min_proj, "Often a hot streak is just more minutes"],
+  ];
+  const hot = labTable("sea-hot-" + st, cols, rows.slice().sort((a, b) => b.diff - a.diff).slice(0, 15), "d");
+  const cold = labTable("sea-cold-" + st, cols, rows.slice().sort((a, b) => a.diff - b.diff).slice(0, 15), "d", 1);
+  const carry = h.carry_slope != null ? ` Checked on this season's games: a player who beat his projections by 5 points over ${h.games} games beat them by about ${fmt(5 * h.carry_slope, 1)} over the next ${h.games} (${h.carry_n} stretches). So streaks mostly fade, and the projections already chase recent form a little.` : "";
+  return `<p class="sub">Each player's last ${h.games} games against what the model projected before each one (players averaging 18+ projected minutes).${carry}</p>
+    <div class="controls">${seg}</div><div class="sea-cards"><div class="panel"><h3>Hottest</h3>${hot}</div><div class="panel"><h3>Coldest</h3>${cold}</div></div>`;
+}
+function seaClutch() {
+  const c = S.season?.clutch; if (!c?.players?.length) return `<p class="pr-note">No clutch time yet.</p>`;
+  const t = labTable("sea-clutch", [
+    ["p", "Player", (r) => `${plink(r.player_id, r.name)} <small style="color:var(--muted)">${esc(abbr(r.team_id))}</small>`, () => 0],
+    ["min", "Clutch min", (r) => fmt(r.min, 0), (r) => r.min],
+    ["pts", "Clutch PTS", (r) => `<strong>${r.pts}</strong>`, (r) => r.pts],
+    ["fg", "FG", (r) => `${r.fgm}-${r.fga}${r.fga ? ` <small style="color:var(--muted)">${pct(r.fgm / r.fga, 0)}%</small>` : ""}`, (r) => r.fga ? r.fgm / r.fga : null],
+    ["3p", "3PT", (r) => `${r.fg3m}-${r.fg3a}`, (r) => r.fg3m],
+    ["ft", "FT", (r) => `${r.ftm}-${r.fta}`, (r) => r.ftm],
+    ["ga", "Go-ahead shots", (r) => r.go_ahead || "", (r) => r.go_ahead, "Made shots in the final minute that turned a tie or deficit into a lead"],
+    ["pm", "Clutch +/-", (r) => `<span class="${tone(r.pm, 1, 0)}">${signed(r.pm, 0)}</span>`, (r) => r.pm, "Team's points minus opponents' in clutch time with him on the floor"],
+  ], c.players, "pts");
+  const tr = Object.entries(c.teams ?? {}).map(([t, v]) => ({ t, ...v }));
+  const tt = labTable("sea-clutch-t", [
+    ["t", "Team", (r) => tname(r.t), () => 0],
+    ["r", "W-L", (r) => `<strong>${r.w}-${r.l}</strong>`, (r) => r.w - r.l],
+    ["p", "Win %", (r) => `${pct(r.w / Math.max(1, r.w + r.l), 0)}%`, (r) => r.w / Math.max(1, r.w + r.l)],
+  ], tr, "r");
+  return `<p class="sub"><strong>Clutch time</strong>: ${esc(c.rule)}. Small samples, so these swing a lot and mostly don't carry forward. Per-36 rates and clutch net ratings are in <a href="#lab" data-golab="situations">Analytics → Clutch and garbage time</a>.</p>
+    <div class="sea-cards" style="grid-template-columns:minmax(0,5fr) minmax(0,2fr)"><div>${t}</div><div><h3 style="margin:0 0 6px;font-size:14px">Teams in clutch games</h3>${tt}</div></div>`;
+}
+function seaWp() {
+  const games = Object.entries(S.wp?.games ?? {}).map(([id, x]) => ({ id, ...x }));
+  if (!games.length) return `<p class="pr-note">No finished games with play-by-play in the last few days.</p>`;
+  const days = Object.keys(S.wp.best ?? {}).sort().reverse();
+  const card = (title, x) => `<div class="panel"><h3>${title}: ${esc(abbr(x.away_team_id))} at ${esc(abbr(x.home_team_id))}</h3><p class="pr-note">${wpSummary(x)}</p>${wpSvg(x, { key: title + x.id })}</div>`;
+  const best = days.map((d) => {
+    const b = S.wp.best[d], cb = games.find((g) => g.id === b.comeback), dr = games.find((g) => g.id === b.drama);
+    return `<h3 class="sec">${esc(fmtDay(d))}</h3><div class="sea-cards">${cb ? card("Comeback of the night", cb) : ""}${dr && dr.id !== cb?.id ? card("Most back-and-forth", dr) : ""}</div>`;
+  }).join("");
+  const t = labTable("sea-wp", [
+    ["g", "Game", (r) => `${esc(abbr(r.away_team_id))} at ${esc(abbr(r.home_team_id))} <small style="color:var(--muted)">${esc(fmtDay(r.game_date))}</small>`, () => 0],
+    ["lo", "Winner's low point", (r) => `${Math.round(100 * r.winner_low)}%`, (r) => -r.winner_low, "Lowest win chance the eventual winner had"],
+    ["dr", "Drama", (r) => fmt(r.drama, 1), (r) => r.drama, "Total up-and-down movement of the win chance (1.0 = one full swing)"],
+    ["lc", "Lead changes", (r) => r.lead_changes, (r) => r.lead_changes],
+    ["pre", "Pregame favorite", (r) => `${esc(abbr(r.pre_wp >= 0.5 ? r.home_team_id : r.away_team_id))} ${Math.round(100 * Math.max(r.pre_wp, 1 - r.pre_wp))}%`, (r) => Math.max(r.pre_wp, 1 - r.pre_wp)],
+  ], games, "dr");
+  return `<p class="sub">Win chance through each recent game, from the score, the time left and the model's pregame spread (the favorite's edge fades as the clock runs). These are not the sportsbooks' live odds. Every finished game's chart is also on its card in the Games tab.</p>${best}<h3 class="sec">All recent games</h3>${t}`;
+}
+function renderSeason() {
+  const body = $("#sea-body"); if (!body) return;
+  document.querySelectorAll("#sea-topic button").forEach((b) => b.setAttribute("aria-pressed", String(b.dataset.t === SEA.topic)));
+  if (!S.season?.teams && SEA.topic !== "wp") { body.innerHTML = `<p class="pr-note">Season numbers appear after the next update.</p>`; return; }
+  const f = { odds: seaOdds, sos: seaSos, luck: seaLuck, hot: seaHot, clutch: seaClutch, wp: seaWp }[SEA.topic] ?? seaOdds;
+  body.innerHTML = f();
+  body.querySelectorAll("table.lab").forEach((t) => t.querySelectorAll("th[data-k]").forEach((th) => th.addEventListener("click", () => {
+    const st = LAB.sort[t.dataset.lab]; if (!st) return;
+    if (st.k === th.dataset.k) st.d = -st.d; else { st.k = th.dataset.k; st.d = -1; }
+    renderSeason();
+  })));
+  body.querySelectorAll("#sea-conf button").forEach((b) => b.addEventListener("click", () => { SEA.conf = b.dataset.c; renderSeason(); }));
+  body.querySelectorAll("#sea-hstat button").forEach((b) => b.addEventListener("click", () => { SEA.hstat = b.dataset.s; renderSeason(); }));
+  body.querySelectorAll("a[data-golab]").forEach((a) => a.addEventListener("click", (e) => { e.preventDefault(); LAB.topic = a.dataset.golab; showView("lab"); }));
+}
+function initSeason() {
+  document.querySelectorAll("#sea-topic button").forEach((b) => b.addEventListener("click", () => { SEA.topic = b.dataset.t; renderSeason(); }));
+}
+
 const RETIRED_VIEWS = ["bets", "recs", "props"];
 function showView(name) {
   if (RETIRED_VIEWS.includes(name)) name = "games";
@@ -3944,6 +4246,7 @@ function showView(name) {
   if (name === "lineups") renderLineupExplorer();
   if (name === "zones") renderZones();
   if (name === "lab") renderLab();
+  if (name === "season") renderSeason();
   if (name === "quads") renderQuads();
   history.replaceState(null, "", "#" + name);
   recBanner();
@@ -3988,6 +4291,8 @@ async function init() {
     getJSON("props.json").then((d) => { S.props = d; }),
     getJSON("bets.json").then((d) => { S.bets = d; }),
     ...[S.meta.season, S.meta.previous_season].flatMap((sid) => [getJSON(`players/ratings_${sid}.json`), getJSON(`teams/lineups_${sid}.json`)]),
+    getJSON("season.json").then((d) => { S.season = d; }),
+    getJSON("winprob.json").then((d) => { S.wp = d; }),
   ]);
   S.proj = extra[0].status === "fulfilled" ? extra[0].value : null;
   S.projByGame = Object.fromEntries((S.proj?.games ?? []).map((g) => [g.game_id, g]));
@@ -4027,6 +4332,7 @@ async function init() {
   renderFreshness(); renderRail(); renderGames(); renderLeaders(); renderTeams(); renderPlayers();
   initLineups();
   initLab();
+  initSeason();
   initPlaced();
   initRecs();
   initQuads();
@@ -4047,7 +4353,7 @@ async function init() {
   $("#fresh-toggle").addEventListener("click", (e) => { const p = $("#fresh-panel"); p.hidden = !p.hidden; e.currentTarget.setAttribute("aria-expanded", String(!p.hidden)); });
   window.addEventListener("resize", () => echarts?.getInstanceByDom($("#trend"))?.resize());
   const start = location.hash.slice(1);
-  if (["games", "bets", "recs", "props", "daily", "leaders", "teams", "lineups", "zones", "lab", "quads", "players", "model"].includes(start)) showView(start);
+  if (["games", "bets", "recs", "props", "daily", "leaders", "teams", "season", "lineups", "zones", "lab", "quads", "players", "model"].includes(start)) showView(start);
 }
 init();
 </script>
