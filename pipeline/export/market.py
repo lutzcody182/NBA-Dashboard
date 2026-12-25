@@ -289,7 +289,7 @@ def line_results(conn, season: str, now_utc: str = None, card_days: int = 4) -> 
         x = {"provider": r.provider, "home_spread": r.home_spread, "line_total": r.total,
              "model_margin": round(float(r.spread_mean), 1), "model_total": round(float(r.total_mean), 1),
              "margin": int(r.home_score - r.away_score), "total": int(r.home_score + r.away_score),
-             "game_date": r.game_date}
+             "game_date": r.game_date, "home_team_id": int(r.home_team_id), "away_team_id": int(r.away_team_id)}
         if r.home_spread is not None and not pd.isna(r.home_spread):
             lean = r.spread_mean - (-r.home_spread)                 # + = model likes home more than the line
             x["spread_lean"] = round(float(lean), 1)
@@ -324,7 +324,49 @@ def line_results(conn, season: str, now_utc: str = None, card_days: int = 4) -> 
     record["since"] = str(G.game_date.min())
     cut = str((pd.Timestamp(last_day) - pd.Timedelta(days=card_days)).date())
     return {"games": {k: v for k, v in games.items() if v["game_date"] >= cut}, "record": record,
-            "big_spread": SPREAD_GAP_NOTE, "big_total": TOTAL_GAP_NOTE}
+            "big_spread": SPREAD_GAP_NOTE, "big_total": TOTAL_GAP_NOTE,
+            "highlighted": highlighted(games)}
+
+
+def highlighted(games: dict, gap: float = HIGHLIGHT_GAP, price: int = -110) -> dict:
+    """Every finished game where the model and the last pregame line were more than `gap` points apart on the
+    spread or the total (the games the Games tab lights up), one row per market, with the result and running
+    units as if each side were a 1-unit bet at `price`. Not betting advice."""
+    win = 100 / -price if price < 0 else price / 100
+    rows = []
+    for gid, x in games.items():
+        for mkt, lean_k, side_k, res_k in (("spread", "spread_lean", "spread_side", "spread_result"),
+                                         ("total", "total_lean", "total_side", "total_result")):
+            lean = x.get(lean_k)
+            if lean is None or abs(lean) <= gap or not x.get(res_k):
+                continue
+            if mkt == "spread":
+                home = x[side_k] == "home"
+                line = x["home_spread"] if home else -x["home_spread"]
+                pick = {"team_id": x["home_team_id"] if home else x["away_team_id"], "line": line}
+                final = x["margin"]
+            else:
+                pick = {"side": x[side_k], "line": x["line_total"]}
+                final = x["total"]
+            res = x[res_k]
+            rows.append({"game_id": gid, "game_date": x["game_date"], "home_team_id": x["home_team_id"],
+                         "away_team_id": x["away_team_id"], "market": mkt, "gap": abs(lean), **pick,
+                         "model": x["model_margin"] if mkt == "spread" else x["model_total"], "final": final,
+                         "home_score_margin": x["margin"], "result": res,
+                         "units": round(win if res == "won" else -1.0 if res == "lost" else 0.0, 3)})
+    rows.sort(key=lambda r: (r["game_date"], r["game_id"], r["market"]))
+    run = 0.0
+    for r in rows:
+        run += r["units"]
+        r["running"] = round(run, 2)
+
+    def rec(sub):
+        return {"won": sum(r["result"] == "won" for r in sub), "lost": sum(r["result"] == "lost" for r in sub),
+                "push": sum(r["result"] == "push" for r in sub), "units": round(sum(r["units"] for r in sub), 2)}
+
+    return {"gap": gap, "price": price, "rows": rows[::-1], "all": rec(rows),
+            "spread": rec([r for r in rows if r["market"] == "spread"]),
+            "total": rec([r for r in rows if r["market"] == "total"])}
 
 
 def enrich(conn, season: str, sims: dict, proj: dict, ratings_payload: dict) -> dict:
