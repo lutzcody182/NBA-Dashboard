@@ -1,0 +1,32 @@
+name: Halftime alerts
+
+# Sends a phone notification (ntfy) the moment each game reaches halftime, with the second-half projection and a
+# link to that game's card for typing in DraftKings' 2nd-half lines. Started by the "Update NBA data" run whenever
+# a game is under way or tips off within 45 minutes and no alert job is already running; it checks ESPN every
+# 45 seconds and stops when the day's games are over (or after about 5.5 hours, and the next update starts
+# another). Can also be started by hand from the Actions tab. See pipeline/halftime_alerts.py.
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: halftime-alerts
+  cancel-in-progress: false
+
+jobs:
+  watch:
+    runs-on: ubuntu-latest
+    timeout-minutes: 350
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-python@v7
+        with:
+          python-version: "3.13"
+      - run: pip install requests
+      - name: Watch for halftimes
+        run: python -m pipeline.halftime_alerts
+        env:
+          NTFY_TOPIC: ${{ secrets.NTFY_TOPIC }}
