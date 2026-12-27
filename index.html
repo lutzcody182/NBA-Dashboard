@@ -234,6 +234,9 @@ td.name small { color: var(--muted); margin-left: 6px; }
 .ht-gap span { margin-right: 10px; color: var(--muted); }
 .ht-gap span.hot { color: #f5b84a; font-weight: 600; }
 .ht-outs { margin-top: 4px; }
+.ht-bet { display: inline-flex; gap: 12px; flex-wrap: wrap; }
+.ht-betbox { font-size: 13px; color: var(--muted); cursor: pointer; }
+.ht-betbox input { width: auto; }
 .ht-outs summary { cursor: pointer; color: var(--muted); }
 .ht-outs label { display: block; font-size: 13px; }
 .gaptrack tr.hl td:first-child { box-shadow: inset 3px 0 0 #f5b84a; }
@@ -1212,7 +1215,8 @@ function htBox(g) {
   const lineRow = done ? (line ? `<p class="meta">Your DraftKings 2nd-half line: ${esc(htLineText(g, line))}${lean ? ` → ${htGradeText(g, line)}` : ""}</p>` : "")
     : `<div class="ht-line">DraftKings 2nd half: <label>${esc(hm)} spread <input type="text" inputmode="decimal" size="5" data-htline="${g.game_id}" data-k="spread" value="${line?.spread ?? ""}" placeholder="-2.5"></label>
        <label>Total <input type="text" inputmode="decimal" size="6" data-htline="${g.game_id}" data-k="total" value="${line?.total ?? ""}" placeholder="112.5"></label>
-       ${lean ? `<span class="ht-gap">${lean.sp != null ? `<span class="${Math.abs(lean.sp) > HT_GAP ? "hot" : ""}">model ${fmt(Math.abs(lean.sp), 1)} pts more on ${esc(lean.sp > 0 ? hm : aw)}</span>` : ""}${lean.tot != null ? `<span class="${Math.abs(lean.tot) > HT_GAP ? "hot" : ""}">total ${fmt(Math.abs(lean.tot), 1)} ${lean.tot > 0 ? "higher" : "lower"}</span>` : ""}</span>` : ""}</div>`;
+       ${lean ? `<span class="ht-gap">${lean.sp != null ? `<span class="${Math.abs(lean.sp) > HT_GAP ? "hot" : ""}">model ${fmt(Math.abs(lean.sp), 1)} pts more on ${esc(lean.sp > 0 ? hm : aw)}</span>` : ""}${lean.tot != null ? `<span class="${Math.abs(lean.tot) > HT_GAP ? "hot" : ""}">total ${fmt(Math.abs(lean.tot), 1)} ${lean.tot > 0 ? "higher" : "lower"}</span>` : ""}</span>` : ""}
+       ${lean ? `<span class="ht-bet">${htBetBox(g.game_id, "spread", line, lean.sp != null ? `I bet ${esc(htSideText(g, line, "spread"))}` : "")}${htBetBox(g.game_id, "total", line, lean.tot != null ? `I bet ${esc(htSideText(g, line, "total"))}` : "")}</span>` : ""}</div>`;
   return `<div class="htbox ${glow && !done ? "gap" : ""}">
     ${glow && !done ? `<div class="gapflag">⚡ ${esc(htLeanText(g, line, lean))}</div>` : ""}
     <h4>${done ? "Halftime projection vs. how it went" : "Halftime projection"} <span class="na">at the half: ${esc(aw)} ${snap.h1a}, ${esc(hm)} ${snap.h1h}</span></h4>
@@ -1230,6 +1234,22 @@ function htLean(line) {
   if (line.spread != null && line.m2 != null) out.sp = line.m2 + line.spread;        // + = model likes home more than the line
   if (line.total != null && line.t2 != null) out.tot = line.t2 - line.total;
   return Object.keys(out).length ? out : null;
+}
+// Entering a line doesn't make it a bet: lines are always graded model-vs-line, but only the ones you tick
+// "I bet …" count in your bet record and units (Dec 26, 2026).
+function htBetBox(gid, mk, line, label) {
+  if (!label) return "";
+  return `<label class="ht-betbox"><input type="checkbox" data-htbet="${gid}:${mk}" ${line?.bet?.[mk] ? "checked" : ""}> ${label}</label>`;
+}
+function htSideText(g, line, mk) {
+  const lean = htLean(line) ?? {};
+  if (mk === "spread") { const home = lean.sp > 0, v = home ? line.spread : -line.spread; return `${abbr(home ? g.home_team_id : g.away_team_id)} ${v > 0 ? "+" : ""}${fmt(v, 1)}`; }
+  return `${lean.tot > 0 ? "over" : "under"} ${fmt(line.total, 1)}`;
+}
+function htSetBet(gid, mk, on) {
+  const lines = { ...KV.get("htLines", {}) }; if (!lines[gid]) return;
+  lines[gid] = { ...lines[gid], bet: { ...(lines[gid].bet ?? {}), [mk]: on } };
+  KV.set("htLines", lines);
 }
 function htLineText(g, line) {
   const parts = [];
@@ -1288,6 +1308,10 @@ function bindHalftime(root) {
       renderGames();
     });
   });
+  root.querySelectorAll("input[data-htbet]").forEach((b) => b.addEventListener("change", () => {
+    const [gid, mk] = b.dataset.htbet.split(":");
+    htSetBet(gid, mk, b.checked); renderHtTracker();
+  }));
   root.querySelectorAll("input[data-htout]").forEach((b) => b.addEventListener("change", () => {
     const [gid, pid] = b.dataset.htout.split(":");
     const all = { ...KV.get("htOuts", {}) }, cur = new Set(all[gid] ?? []);
@@ -1325,7 +1349,7 @@ function renderHtTracker() {
       if (l[mk] == null || lean[mk === "spread" ? "sp" : "tot"] == null) continue;
       const gr = r?.[mk];
       const gap = Math.abs(lean[mk === "spread" ? "sp" : "tot"]);
-      rows.push({ gid, l, mk, gap, res: gr?.result ?? (l.final ? "close" : "pending"), side: gr?.side ?? (mk === "spread" ? (lean.sp > 0 ? "home" : "away") : (lean.tot > 0 ? "over" : "under")), am: r?.am, at: r?.at });
+      rows.push({ gid, l, mk, gap, bet: !!l.bet?.[mk], res: gr?.result ?? (l.final ? "close" : "pending"), side: gr?.side ?? (mk === "spread" ? (lean.sp > 0 ? "home" : "away") : (lean.tot > 0 ? "over" : "under")), am: r?.am, at: r?.at });
     }
   }
   rows.sort((a, b) => String(b.l.game_date ?? "").localeCompare(String(a.l.game_date ?? "")) || b.gid.localeCompare(a.gid));
@@ -1333,21 +1357,29 @@ function renderHtTracker() {
   const rec = (sub) => { const w = sub.filter((r) => r.res === "won").length, l = sub.filter((r) => r.res === "lost").length, p = sub.filter((r) => r.res === "push").length;
     return `${w}-${l}${p ? `-${p}` : ""}, ${(() => { const u = sub.reduce((a, r) => a + unit(r.res), 0); return `${u > 0 ? "+" : ""}${fmt(u, 2)}`; })()} units`; };
   const big = rows.filter((r) => r.gap > HT_GAP);
+  const bets = rows.filter((r) => r.bet);
+  const wl = (sub) => { const w = sub.filter((r) => r.res === "won").length, l = sub.filter((r) => r.res === "lost").length, p = sub.filter((r) => r.res === "push").length; return `${w}-${l}${p ? `-${p}` : ""}`; };
+  const done = (sub) => sub.filter((r) => r.res !== "pending");
   const c = h?.check;
   const nm = (t) => esc(abbr(t));
   const sideTxt = (r) => r.mk === "spread" ? `${nm(r.side === "home" ? r.l.home_team_id : r.l.away_team_id)} ${(() => { const v = r.side === "home" ? r.l.spread : -r.l.spread; return `${v > 0 ? "+" : ""}${fmt(v, 1)}`; })()}` : `${r.side === "over" ? "Over" : "Under"} ${fmt(r.l.total, 1)}`;
   const actTxt = (r) => r.am == null ? "—" : r.mk === "spread" ? (r.am === 0 ? "tie" : `${nm(r.am > 0 ? r.l.home_team_id : r.l.away_team_id)} by ${Math.abs(r.am)}`) : `${r.at} pts`;
   const word = { won: "✓ Won", lost: "✗ Lost", push: "Push", pending: "pending", close: "too close" };
-  const table = rows.length ? `<div class="table-wrap"><table class="rctab"><thead><tr><th class="l">Date</th><th class="l">Game</th><th class="l">Model's side</th><th>Gap</th><th>2nd half</th><th>Result</th><th>Units</th></tr></thead><tbody>${rows.map((r) =>
-    `<tr class="${r.gap > HT_GAP ? "hl" : ""}"><td class="l">${esc(fmtDay(r.l.game_date ?? ""))}</td><td class="l">${nm(r.l.away_team_id)} at ${nm(r.l.home_team_id)}</td><td class="l"><strong>${sideTxt(r)}</strong>${r.gap > HT_GAP ? " ⚡" : ""}</td><td>${fmt(r.gap, 1)}</td><td>${actTxt(r)}</td><td class="${r.res}">${word[r.res]}</td><td>${["won", "lost", "push"].includes(r.res) ? (unit(r.res) > 0 ? "+" : "") + fmt(unit(r.res), 2) : ""}</td></tr>`).join("")}</tbody></table></div>`
+  const table = rows.length ? `<div class="table-wrap"><table class="rctab"><thead><tr><th class="l">Date</th><th class="l">Game</th><th class="l">Model's side</th><th>Gap</th><th>2nd half</th><th>Result</th><th>Bet?</th><th>Units</th></tr></thead><tbody>${rows.map((r) =>
+    `<tr class="${r.gap > HT_GAP ? "hl" : ""}"><td class="l">${esc(fmtDay(r.l.game_date ?? ""))}</td><td class="l">${nm(r.l.away_team_id)} at ${nm(r.l.home_team_id)}</td><td class="l"><strong>${sideTxt(r)}</strong>${r.gap > HT_GAP ? " ⚡" : ""}</td><td>${fmt(r.gap, 1)}</td><td>${actTxt(r)}</td><td class="${r.res}">${word[r.res]}</td><td><input type="checkbox" data-htbet="${r.gid}:${r.mk}" ${r.bet ? "checked" : ""} aria-label="I bet this"></td><td>${r.bet && ["won", "lost", "push"].includes(r.res) ? (unit(r.res) > 0 ? "+" : "") + fmt(unit(r.res), 2) : r.bet ? "" : '<span class="na">—</span>'}</td></tr>`).join("")}</tbody></table></div>`
     : `<p class="meta">No second-half lines entered yet. At halftime, type DraftKings' 2nd-half spread and total into the box on the game card.</p>`;
   el.hidden = false;
   const wasOpen = el.open;
-  el.innerHTML = `<summary>🕐 <strong>Halftime projections tracker:</strong> ${rows.length ? `your 2nd-half lines ${rec(rows.filter((r) => r.res !== "pending"))}${big.length ? `; ⚡ more than ${HT_GAP} apart ${rec(big.filter((r) => r.res !== "pending"))}` : ""}` : "no lines entered yet"}${c?.n ? ` · model accuracy over ${c.n} games` : ""}</summary>
+  el.innerHTML = `<summary>🕐 <strong>Halftime projections tracker:</strong> ${rows.length ? `your bets ${bets.length ? rec(done(bets)) : "none marked"} · all lines entered (model vs line) ${wl(done(rows))}${big.length ? `, ⚡ more than ${HT_GAP} apart ${wl(done(big))}` : ""}` : "no lines entered yet"}${c?.n ? ` · model accuracy over ${c.n} games` : ""}</summary>
     ${c?.n ? `<p class="fine"><strong>How the halftime projection has done</strong> (${c.n} games since ${esc(fmtDay(c.since))}, each projected with numbers fitted only on earlier days): typical miss <strong>${fmt(c.total_mae, 1)}</strong> points on the second-half total (pregame projection alone: ${fmt(c.total_mae_pregame, 1)}) and <strong>${fmt(c.margin_mae, 1)}</strong> on the margin (pregame alone: ${fmt(c.margin_mae_pregame, 1)}). The team ahead by the halftime projection won ${Math.round(100 * c.halftime_favorite_won)}% of the time. The halftime info adds only a little; the pregame projection does most of the work.</p>` : ""}
-    <p class="fine"><strong>Your 2nd-half lines</strong>: the DraftKings 2nd-half spreads and totals you typed in at halftime, graded on the second half including overtime. Units assume 1 unit on the model's side at −110. Saved in this browser only, so lines typed on your phone show up on your phone. Not betting advice.</p>
+    <p class="fine"><strong>Your 2nd-half lines</strong>: the DraftKings 2nd-half spreads and totals you typed in at halftime, graded on the second half including overtime. Every line is graded model-vs-line, but only the ones you tick under "Bet?" (or "I bet …" on the game card) count as your bets, with units at 1 unit on the model's side at −110. Saved in this browser only, so lines typed on your phone show up on your phone. Not betting advice.</p>
     ${table}`;
   el.open = wasOpen;
+  el.querySelectorAll("input[data-htbet]").forEach((b) => b.addEventListener("change", () => {
+    const [gid, mk] = b.dataset.htbet.split(":");
+    htSetBet(gid, mk, b.checked); renderHtTracker();
+    const cardBox = document.querySelector(`#games input[data-htbet="${gid}:${mk}"]`); if (cardBox) cardBox.checked = b.checked;
+  }));
 }
 // Tracker for the highlighted games: every finished game where the model and DraftKings' last pregame line
 // were more than 3.5 apart, graded, with units as if each side were a 1-unit bet at -110 (since Dec 25, 2026).
