@@ -1373,8 +1373,14 @@ function renderHtTracker() {
   el.innerHTML = `<summary>🕐 <strong>Halftime projections tracker:</strong> ${rows.length ? `your bets ${bets.length ? rec(done(bets)) : "none marked"} · all lines entered (model vs line) ${wl(done(rows))}${big.length ? `, ⚡ more than ${HT_GAP} apart ${wl(done(big))}` : ""}` : "no lines entered yet"}${c?.n ? ` · model accuracy over ${c.n} games` : ""}</summary>
     ${c?.n ? `<p class="fine"><strong>How the halftime projection has done</strong> (${c.n} games since ${esc(fmtDay(c.since))}, each projected with numbers fitted only on earlier days): typical miss <strong>${fmt(c.total_mae, 1)}</strong> points on the second-half total (pregame projection alone: ${fmt(c.total_mae_pregame, 1)}) and <strong>${fmt(c.margin_mae, 1)}</strong> on the margin (pregame alone: ${fmt(c.margin_mae_pregame, 1)}). The team ahead by the halftime projection won ${Math.round(100 * c.halftime_favorite_won)}% of the time. The halftime info adds only a little; the pregame projection does most of the work.</p>` : ""}
     <p class="fine"><strong>Your 2nd-half lines</strong>: the DraftKings 2nd-half spreads and totals you typed in at halftime, graded on the second half including overtime. Every line is graded model-vs-line, but only the ones you tick under "Bet?" (or "I bet …" on the game card) count as your bets, with units at 1 unit on the model's side at −110. Saved in this browser only, so lines typed on your phone show up on your phone. Not betting advice.</p>
-    ${table}`;
+    ${table}
+    ${rows.length ? `<p class="meta"><button type="button" class="ov-btn" id="ht-clear">Clear all 2nd-half lines in this browser</button></p>` : ""}`;
   el.open = wasOpen;
+  el.querySelector("#ht-clear")?.addEventListener("click", (e) => {
+    const b = e.currentTarget;
+    if (!b.dataset.sure) { b.dataset.sure = "1"; b.textContent = "Tap again to clear them all (can't be undone)"; return; }
+    KV.set("htLines", {}); renderHtTracker(); renderGames();
+  });
   el.querySelectorAll("input[data-htbet]").forEach((b) => b.addEventListener("change", () => {
     const [gid, mk] = b.dataset.htbet.split(":");
     htSetBet(gid, mk, b.checked); renderHtTracker();
