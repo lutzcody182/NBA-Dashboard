@@ -350,20 +350,6 @@ table.lab td small { font-size: 11px; }
 .st-bar { position: relative; height: 12px; background: var(--panel-2); border-radius: 2px; }
 .st-bar u { position: absolute; top: 0; bottom: 0; background: var(--accent); border-radius: 2px; text-decoration: none; }
 .st-bar em { position: absolute; top: -2px; bottom: -2px; width: 1px; background: var(--line); }
-/* Matchup spotlight */
-.spot { margin-bottom: 18px; }
-.spot h3 { margin: 0 0 2px; }
-.spot .spot-grid { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); gap: 8px 24px; margin-top: 8px; }
-.spot h4 { margin: 4px 0 4px; font: 700 14px var(--cond); text-transform: uppercase; letter-spacing: .03em; color: var(--muted); }
-.spot ol { list-style: none; margin: 0; padding: 0; }
-.spot li { display: grid; grid-template-columns: minmax(0, 1fr) auto; gap: 2px 10px; padding: 7px 0; border-top: 1px solid var(--line); }
-.spot li:first-child { border-top: 0; }
-.spot .who { font-weight: 600; }
-.spot .who small { color: var(--muted); font-weight: 500; margin-left: 6px; }
-.spot .eff { font: 700 17px var(--cond); text-align: right; }
-.spot .why { grid-column: 1 / -1; color: var(--muted); font-size: 12.5px; }
-.spot details { margin-top: 8px; color: var(--muted); font-size: 13px; }
-@media (max-width: 760px) { .spot .spot-grid { grid-template-columns: minmax(0, 1fr); } }
 /* Shot zones */
 .sz-grid { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); gap: 16px; margin-bottom: 18px; }
 .sz-grid > .panel { min-width: 0; }
@@ -602,7 +588,6 @@ p.sec-sub { color: var(--muted); font-size: 13px; margin: 0 0 10px; max-width: 8
     <details class="gaptrack" id="ht-track" hidden></details>
     <h2 id="games-title">Games</h2>
     <p class="sub">Season ratings for both teams, side by side, and each team's projected rotation from the latest official injury report. Opponent-adjusted ratings correct for who each team has played. The bar under each game is 10,000 simulated games: who wins how often, the projected score, spread and total. Open the simulation for the spread of outcomes, what moved it, and player projections.</p>
-    <section class="panel spot" id="spotlight" hidden></section>
     <div class="linerec" id="line-record" hidden></div>
     <div class="games" id="games"></div>
   </section>
@@ -1001,7 +986,6 @@ function renderGames() {
   const byTeam = Object.fromEntries(rows.map((r) => [r.team_id, r]));
   const ranks = Object.fromEntries(CMP_ROWS.map(([k, , dir]) => [k, ratingRanks(rows, k, dir === 0 ? 1 : dir)]));
   const rec = S.schedule.records ?? {};
-  renderSpotlight(d);
   renderLineRecord();
   renderGapAlert(d);
   renderGapTracker();
@@ -1514,6 +1498,12 @@ function blowoutText(s) {
   const exp = ch ? Object.entries(buckets).reduce((a, [k, v]) => a + v * (ch[k] ?? 0), 0) : null;
   return `Chance of a 20-point game: <strong>${Math.round(100 * p20)}%</strong>${exp != null ? `; expected starters' minutes ${signed(exp, 1)} against their usual, from how blowouts have cut minutes` : ""}.`;
 }
+function zoneRow(s, off, def, pts) {
+  const F = S.sq?.[S.meta.season] ? teamZoneFactor(off, def) : null;
+  if (F == null || pts == null) return "";
+  const v = pts * (1 - 1 / F);
+  return `<tr><td class="l name">Shot mix vs. ${esc(abbr(def))} defense</td><td class="v ${v > 0.05 ? "up" : v < -0.05 ? "down" : ""}">${signed(v, 1)}</td><td class="l na">pts for ${esc(abbr(off))} tonight (where ${esc(abbr(off))} shoots vs. where ${esc(abbr(def))} is strong or weak)</td></tr>`;
+}
 function simPanel(s) {
   if (!s) return "";
   const inp = s.inputs || {};
@@ -1526,6 +1516,7 @@ function simPanel(s) {
     ${sched || `<tr><td class="l name">Schedule</td><td class="v">0.0</td><td class="l na">no rest or travel edge</td></tr>`}
     ${row(`Who's playing: ${hm} offense`, rh[0], `pts / 100 for ${hm}`)}${row(`Who's playing: ${hm} defense`, rh[1], `pts / 100 kept off ${hm}`)}
     ${row(`Who's playing: ${aw} offense`, ra[0], `pts / 100 for ${aw}`)}${row(`Who's playing: ${aw} defense`, ra[1], `pts / 100 kept off ${aw}`)}
+    ${zoneRow(s, s.home_team_id, s.away_team_id, s.home_pts)}${zoneRow(s, s.away_team_id, s.home_team_id, s.away_pts)}
     <tr><td class="l name">Pace</td><td class="v">${fmt(inp.pace, 1)}</td><td class="l na">possessions each</td></tr></tbody></table>`;
   const q = (o) => `${fmt(o["0.1"], 0)} to ${fmt(o["0.9"], 0)}`;
   const mq = s.margin_q;
@@ -2193,10 +2184,13 @@ function initPlayerLinks() {
   document.addEventListener("keydown", (e) => { if ((e.key === "Enter" || e.key === " ") && e.target.matches?.(".plink[data-pid]")) go(e); }, true);
 }
 
-// ---------- matchup spotlight ----------
-// How much of each projected scorer's points tonight come from the opponent's zone defense.
-// The team-level effect is the one that tested as real: the offense's zone mix against what the
-// defense allows in each zone, at league make rates. A player's own zones are shown as context only.
+// ---------- shot mix vs. defense (one line per team in the simulation panel) ----------
+// How many of a team's projected points come from where it shoots against where tonight's defense is strong or weak:
+// the offense's zone mix, reweighted by how often the defense allows each zone, at the make rates it allows,
+// compared with the same shots against an average defense. Already inside the projection.
+// Replaced the player-by-player "Matchup spotlight" on Dec 27, 2026: checked on 540 games this season, the
+// team-level piece held up (about 80% of it real, ±2 points a team), but per player it was under a point
+// (biggest 1.4) against game-to-game swings of about 7, too small to single players out.
 const ZVAL = { rim: 2, paint: 2, mid: 2, c3: 3, ab3: 3 };
 function teamZoneFactor(offId, defId) {
   const sq = S.sq[S.meta.season]; const lg = sq?.league;
@@ -2227,40 +2221,6 @@ function playerZoneNote(pid, offId, defId) {
   if (!best || Math.abs(best.gap) < 0.01) return `Shoots from all over; ${abbr(+defId)} is about average in his zones.`;
   return `${pct(best.share, 0)}% of his shots are ${best.name.toLowerCase()}; ${abbr(+defId)} allows ${pct(def["fg_" + best.z], 0)}% there (league ${pct(lg["fg_" + best.z], 0)}%, rank ${ranks["fg_" + best.z] ?? "—"} of 30).`;
 }
-async function renderSpotlight(day) {
-  const box = $("#spotlight");
-  const games = (day?.games ?? []).filter((g) => g.status === "scheduled" && S.simByGame[g.game_id]);
-  if (!games.length || !S.sq[S.meta.season]) { box.hidden = true; return; }
-  if (SZ.maps === undefined) { try { SZ.maps = await getJSON(`teams/shot_maps_${S.meta.season}.json`); } catch (_) { SZ.maps = null; } }
-  const rows = [];
-  for (const g of games) {
-    const sim = S.simByGame[g.game_id];
-    for (const [off, def] of [[g.home_team_id, g.away_team_id], [g.away_team_id, g.home_team_id]]) {
-      const F = teamZoneFactor(off, def); if (F == null) continue;
-      for (const p of sim.teams?.[String(off)]?.players ?? []) {
-        if (p.min < 20 || p.pts < 8) continue;
-        // projection already includes the matchup: points due to it = pts x (1 - 1/F)
-        rows.push({ pid: p.player_id, name: p.name, off, def, pts: p.pts, eff: p.pts * (1 - 1 / F), F, game: g });
-      }
-    }
-  }
-  if (!rows.length) { box.hidden = true; return; }
-  const capped = (list, n) => { const per = {}; return list.filter((r) => (per[r.off] = (per[r.off] ?? 0) + 1) <= 3).slice(0, n); };
-  const up = capped(rows.filter((r) => r.eff > 0.05).sort((a, b) => b.eff - a.eff), 8);
-  const down = capped(rows.filter((r) => r.eff < -0.05).sort((a, b) => a.eff - b.eff), 6);
-  const li = (r) => `<li><span class="who">${plink(r.pid, r.name)}<small>${abbr(r.off)} ${r.off === r.game.home_team_id ? "vs" : "@"} ${abbr(r.def)} · ${fmtTime(r.game.tip_utc)}</small></span>
-    <span class="eff ${r.eff > 0 ? "res-won" : "res-lost"}">${signed(r.eff, 1)} pts</span>
-    <span class="why">Projected ${fmt(r.pts, 1)} pts; ${abbr(r.def)}'s zone defense moves ${abbr(r.off)}'s expected points per shot ${signed(100 * (r.F - 1), 1)}%. ${esc(playerZoneNote(r.pid, r.off, r.def))}</span></li>`;
-  box.hidden = false;
-  box.innerHTML = `<h3>Matchup spotlight: ${fmtDay(day.date)}</h3>
-    <p class="pr-note">Players whose projection gets the biggest lift, or drag, from where their team shoots against where tonight's defense is strong or weak. The points are already in each player's projection; this shows how much of it comes from the matchup.</p>
-    <div class="spot-grid"><div><h4>Biggest boosts</h4><ol>${up.map(li).join("") || `<li class="why">No team has a clear edge tonight.</li>`}</ol></div>
-    <div><h4>Toughest matchups</h4><ol>${down.map(li).join("") || `<li class="why">No team has a clear disadvantage tonight.</li>`}</ol></div></div>
-    <details><summary>How this is worked out, and what it can't tell you</summary>
-      <p>For each team: its shot mix by zone, reweighted by how often tonight's defense lets opponents shoot from each zone, and scored at the FG% that defense allows there, compared with the same shots against an average defense. That ratio is applied to the player's projected points. Teammates get the same percentage, so higher scorers show bigger numbers.</p>
-      <p>The note on each player is context: where he shoots against what the defense allows there. Tested on the last two full seasons, a player's own shot locations didn't predict his scoring against a defense any better than his team's did, so it doesn't change the number.</p></details>`;
-}
-
 // ---------- shot zones ----------
 const ZONES = [["rim", "At the rim"], ["paint", "Paint and short"], ["mid", "Mid-range"], ["c3", "Corner three"], ["ab3", "Above-the-break three"]];
 const SZ = { side: "def", maps: undefined };
