@@ -124,3 +124,20 @@ def test_highlighted_tracker():
     assert b_sp["team_id"] == 4 and b_sp["line"] == -2.0          # away side, line flipped to the away team
     assert h["all"] == {"won": 2, "lost": 1, "push": 0, "units": round(2 * 100 / 110 - 1, 2)}
     assert h["rows"][0]["running"] == h["all"]["units"]
+
+
+def test_first_lit_keeps_games_that_faded():
+    import pandas as pd
+    from pipeline.export.market import _first_lit
+    games = pd.DataFrame({"game_id": ["g"], "tip_utc": ["2026-12-28T00:00:00Z"]})
+    p = pd.DataFrame({"game_id": ["g"] * 3,
+                      "started_at": ["2026-12-27T13:00:00Z", "2026-12-27T15:00:00Z", "2026-12-28T01:00:00Z"],
+                      "shown_at": ["2026-12-27T13:05:00Z", "2026-12-27T15:05:00Z", "2026-12-28T01:05:00Z"],
+                      "spread_mean": [2.0, 1.0, 9.0], "total_mean": [220.0, 220.0, 220.0]})
+    e = pd.DataFrame({"game_id": ["g", "g"], "fetched_at": ["2026-12-27T13:01:00Z", "2026-12-27T15:01:00Z"],
+                      "home_spread": [2.5, -0.5], "total": [219.0, 219.0]})
+    snap = _first_lit(p, e, games, 3.5)
+    # first run: model home by 2 vs line home +2.5 -> 4.5 apart (lit); second run 0.5 apart (faded); third is after tip
+    assert set(snap) == {("g", "spread")}
+    x = snap[("g", "spread")]
+    assert x["home_spread"] == 2.5 and abs(x["lean"] - 4.5) < 1e-9 and x["at"] == "2026-12-27T13:05:00Z"
