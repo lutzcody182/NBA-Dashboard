@@ -237,6 +237,7 @@ td.name small { color: var(--muted); margin-left: 6px; }
 .ht-bet { display: inline-flex; gap: 12px; flex-wrap: wrap; }
 .ht-betbox { font-size: 13px; color: var(--muted); cursor: pointer; }
 .ht-betbox input { width: auto; }
+.gapflag .gapbet { color: #f5b84a; font-weight: 500; margin-left: 6px; }
 .ht-outs summary { cursor: pointer; color: var(--muted); }
 .ht-outs label { display: block; font-size: 13px; }
 .gaptrack tr.hl td:first-child { box-shadow: inset 3px 0 0 #f5b84a; }
@@ -1006,7 +1007,7 @@ function renderGames() {
     const games = useLast ? `${season} ratings until this season has games` : `${a?.games ?? 0} and ${h?.games ?? 0} games played`;
     const flags = gapFlags(g);
     return `<article class="game ${S.focusGame === g.game_id ? "focus" : ""} ${flags.length ? "gap" : ""}" id="g-${g.game_id}">
-      ${flags.length ? `<div class="gapflag">⚡ ${flags.map((f) => `<span>${esc(f.text)}</span>`).join("")}</div>` : ""}
+      ${flags.length ? `<div class="gapflag">⚡ ${flags.map((f) => `<span>${esc(f.text)} ${gapBetBox(g.game_id, f.kind)}</span>`).join("")}</div>` : ""}
       <div class="game-head"><div class="matchup">${abbr(g.away_team_id)}${g.away_score != null ? ` <span class="num">${g.away_score}</span>` : ""}<span class="at">at</span>${abbr(g.home_team_id)}${g.home_score != null ? ` <span class="num">${g.home_score}</span>` : ""}</div>
       <div class="when ${st.live ? "live" : ""}">${esc(st.text)}${g.season_type === "preseason" ? " (preseason)" : ""}</div></div>
       <table class="cmp"><thead><tr><th>${esc(S.teamById[g.away_team_id]?.name ?? "")} <span class="num">${rec[g.away_team_id] ?? ""}</span></th><th></th><th style="text-align:right">${esc(S.teamById[g.home_team_id]?.name ?? "")} <span class="num">${rec[g.home_team_id] ?? ""}</span></th></tr></thead><tbody>${cmp}</tbody></table>
@@ -1021,6 +1022,7 @@ function renderGames() {
       <div class="${S.projByGame[g.game_id] ? "rot" : "roster"}" id="r-${g.game_id}" hidden></div></article>`;
   }).join("");
   bindHalftime(box);
+  bindGapBets(box);
   box.querySelectorAll("button[data-box]").forEach((b) => b.addEventListener("click", () => {
     const g = (d.games ?? []).find((x) => x.game_id === b.dataset.box); if (g) openBox(g);
   }));
@@ -1376,6 +1378,21 @@ function renderHtTracker() {
 // before that only games still lit at the last pregame update counted, so games that lit up and then faded
 // dropped off), graded on the line and side shown when it first lit up, with units as if each side were a
 // 1-unit bet at -110. Games not over yet come from S.sims.lit_pending plus whatever is lit on the page right now.
+// Which highlighted games you actually bet (Dec 29, 2026): saved in this browser, like the 2nd-half lines.
+// Every game that lit up is still graded model-vs-line; only ticked ones count in your bet record and units.
+function gapBetBox(gid, mk) {
+  const on = !!KV.get("gapBets", {})[`${gid}:${mk}`];
+  return `<label class="ht-betbox gapbet"><input type="checkbox" data-gapbet="${gid}:${mk}" ${on ? "checked" : ""}> I bet it</label>`;
+}
+function bindGapBets(root) {
+  root.querySelectorAll("input[data-gapbet]").forEach((b) => b.addEventListener("change", () => {
+    const all = { ...KV.get("gapBets", {}) };
+    if (b.checked) all[b.dataset.gapbet] = true; else delete all[b.dataset.gapbet];
+    KV.set("gapBets", all);
+    document.querySelectorAll(`input[data-gapbet="${b.dataset.gapbet}"]`).forEach((x) => { x.checked = b.checked; });
+    renderGapTracker();
+  }));
+}
 function renderGapTracker() {
   const el = $("#gap-track"); if (!el) return;
   const h = S.sims?.line_results?.highlighted;
@@ -1392,7 +1409,14 @@ function renderGapTracker() {
   }
   if (!h?.rows?.length && !pending.length) { el.hidden = true; return; }
   const wasOpen = el.open;
+  const mine = KV.get("gapBets", {});
+  const isBet = (gid, mk) => !!mine[`${gid}:${mk}`];
   const a = h?.all ?? { won: 0, lost: 0, push: 0, units: 0 };
+  const betRows = (h?.rows ?? []).filter((r) => isBet(r.game_id, r.market)).slice().reverse();
+  let runU = 0;
+  const myRun = new Map(betRows.map((r) => [r, (runU += r.units)]));
+  const myRec = { won: betRows.filter((r) => r.result === "won").length, lost: betRows.filter((r) => r.result === "lost").length,
+    push: betRows.filter((r) => r.result === "push").length, units: runU };
   const u = (v) => `${v > 0 ? "+" : ""}${fmt(v, 2)}`;
   const recTxt = (r) => `${r.won}-${r.lost}${r.push ? `-${r.push}` : ""}, ${u(r.units)} units`;
   const name = (t) => esc(abbr(t));
@@ -1404,15 +1428,15 @@ function renderGapTracker() {
   const tipTxt = (r) => r.gap_at_tip == null ? "—" : !r.same_side_at_tip ? `<span class="na">flipped</span>` : r.gap_at_tip > GAP_HIGHLIGHT ? `${fmt(r.gap_at_tip, 1)} ⚡` : `<span class="na">${fmt(r.gap_at_tip, 1)}</span>`;
   const rows = (h?.rows ?? []).map((r) => `<tr><td class="l">${esc(fmtDay(r.game_date))}</td><td class="l">${name(r.away_team_id)} at ${name(r.home_team_id)}</td>
     <td class="l"><strong>${bet(r)}</strong></td><td>${model(r)}</td><td>${fmt(r.gap, 1)}<small class="na" style="display:block">${esc(when(r.flagged_at))}</small></td><td>${tipTxt(r)}</td><td>${fin(r)}</td>
-    <td class="${r.result}">${word[r.result] ?? ""}</td><td>${u(r.units)}</td><td>${u(r.running)}</td></tr>`).join("");
+    <td class="${r.result}">${word[r.result] ?? ""}</td><td>${gapBetBox(r.game_id, r.market).replace(" I bet it", "")}</td><td>${isBet(r.game_id, r.market) ? u(r.units) : '<span class="na">—</span>'}</td><td>${isBet(r.game_id, r.market) ? u(myRun.get(r)) : ""}</td></tr>`).join("");
   const pendSide = (g, mk, x) => {
     if (mk === "spread") { const home = x.lean > 0, v = home ? x.line : -x.line; return `${name(home ? g.home_team_id : g.away_team_id)} ${v > 0 ? "+" : ""}${fmt(v, 1)}`; }
     return `${x.lean > 0 ? "Over" : "Under"} ${fmt(x.line, 1)}`;
   };
   const pend = pending.map(({ g, day, mk, now, first }) => `<tr><td class="l">${esc(fmtDay(day))}</td><td class="l">${name(g.away_team_id)} at ${name(g.home_team_id)}</td>
-    <td class="l" colspan="7">${first ? `<strong>${pendSide(g, mk, first)}</strong>, lit up ${esc(when(first.at))} (${fmt(Math.abs(first.lean), 1)} apart)${now ? `; still lit now: ${esc(now.text)}` : `; <span class="na">gap has closed since, still graded on that line</span>`}` : `${esc(now.text)} <span class="na">(just lit up; locked in at the next update)</span>`}</td><td class="na">pending</td></tr>`).join("");
+    <td class="l" colspan="5">${first ? `<strong>${pendSide(g, mk, first)}</strong>, lit up ${esc(when(first.at))} (${fmt(Math.abs(first.lean), 1)} apart)${now ? `; still lit now: ${esc(now.text)}` : `; <span class="na">gap has closed since, still graded on that line</span>`}` : `${esc(now.text)} <span class="na">(just lit up; locked in at the next update)</span>`}</td><td class="na">pending</td><td>${gapBetBox(g.game_id, mk).replace(" I bet it", "")}</td><td></td><td></td></tr>`).join("");
   // running units over time
-  const seq = (h?.rows ?? []).slice().reverse().map((r) => r.running);
+  const seq = betRows.map((r) => myRun.get(r));
   let chart = "";
   if (seq.length >= 2) {
     const W = 640, H = 120, lo = Math.min(0, ...seq), hi = Math.max(0, ...seq), span = hi - lo || 1;
@@ -1420,14 +1444,16 @@ function renderGapTracker() {
     const d = seq.map((v, i) => `${i ? "L" : "M"}${X(i).toFixed(1)},${Y(v).toFixed(1)}`).join("");
     chart = `<svg viewBox="0 0 ${W} ${H}" role="img" aria-label="Running units"><line x1="30" x2="${W - 10}" y1="${Y(0)}" y2="${Y(0)}" stroke="var(--muted)" stroke-dasharray="3 3"/>
       <text x="0" y="${Y(0) + 3}" fill="var(--muted)" font-size="10">0</text><text x="0" y="${Y(hi) + 3}" fill="var(--muted)" font-size="10">${u(hi)}</text>${lo < 0 ? `<text x="0" y="${Y(lo) + 3}" fill="var(--muted)" font-size="10">${u(lo)}</text>` : ""}
-      <path d="${d}" fill="none" stroke="#f5b84a" stroke-width="2"/><text x="${W - 10}" y="${H - 2}" text-anchor="end" fill="var(--muted)" font-size="10">${seq.length} graded</text></svg>`;
+      <path d="${d}" fill="none" stroke="#f5b84a" stroke-width="2"/><text x="${W - 10}" y="${H - 2}" text-anchor="end" fill="var(--muted)" font-size="10">your ${seq.length} graded bets</text></svg>`;
   }
   el.hidden = false;
-  el.innerHTML = `<summary>⚡ <strong>Highlighted games tracker:</strong> ${recTxt(a)}${h ? ` (spreads ${recTxt(h.spread)}; totals ${recTxt(h.total)})` : ""}${pending.length ? ` · ${pending.length} pending` : ""}</summary>
-    <p class="fine">Every game that lit up at any point before tip-off (the model and DraftKings more than ${GAP_HIGHLIGHT} points apart on the spread or the total), one row for each. It's graded on the line and side shown when it first lit up, so a game stays on even if the line moves toward the model later. "Gap at tip" is how far apart they were at the last update before the game (⚡ = still lit; "flipped" = the model had switched sides).${h?.still_at_tip ? ` Still lit at tip: <strong>${recTxt(h.still_at_tip)}</strong>; faded by tip: <strong>${recTxt(h.faded_by_tip)}</strong>.` : ""} Units assume a 1-unit bet on the model's side at −110 (win +0.91, loss −1). Small samples swing a lot; about 52.4% wins is break-even at −110. Not betting advice.</p>
-    ${chart}<div class="table-wrap"><table class="rctab"><thead><tr><th class="l">Date</th><th class="l">Game</th><th class="l">Model's side</th><th>Model</th><th>Gap when lit</th><th>Gap at tip</th><th>Final</th><th>Result</th><th>Units</th><th>Running</th></tr></thead>
-    <tbody>${pend}${rows || `<tr><td class="l" colspan="10">No highlighted game has finished yet.</td></tr>`}</tbody></table></div>`;
+  const wlTxt = (r) => `${r.won}-${r.lost}${r.push ? `-${r.push}` : ""}`;
+  el.innerHTML = `<summary>⚡ <strong>Highlighted games tracker:</strong> your bets ${betRows.length ? recTxt(myRec) : "none marked"} · all games that lit up (model vs line) ${wlTxt(a)}${h ? ` (spreads ${wlTxt(h.spread)}, totals ${wlTxt(h.total)})` : ""}${pending.length ? ` · ${pending.length} pending` : ""}</summary>
+    <p class="fine">Every game that lit up at any point before tip-off (the model and DraftKings more than ${GAP_HIGHLIGHT} points apart on the spread or the total), one row for each. It's graded on the line and side shown when it first lit up, so a game stays on even if the line moves toward the model later. "Gap at tip" is how far apart they were at the last update before the game (⚡ = still lit; "flipped" = the model had switched sides).${h?.still_at_tip ? ` Model vs line, still lit at tip: <strong>${wlTxt(h.still_at_tip)}</strong>; faded by tip: <strong>${wlTxt(h.faded_by_tip)}</strong>.` : ""} Tick <strong>Bet?</strong> (or "I bet it" on the game card) for the ones you actually bet; only those count in your record and units, at 1 unit on the model's side at −110 (win +0.91, loss −1), graded on the line shown when it lit up. Your ticks are saved in this browser only. Small samples swing a lot; about 52.4% wins is break-even at −110. Not betting advice.</p>
+    ${chart}<div class="table-wrap"><table class="rctab"><thead><tr><th class="l">Date</th><th class="l">Game</th><th class="l">Model's side</th><th>Model</th><th>Gap when lit</th><th>Gap at tip</th><th>Final</th><th>Result</th><th>Bet?</th><th>Units</th><th>Running</th></tr></thead>
+    <tbody>${pend}${rows || `<tr><td class="l" colspan="11">No highlighted game has finished yet.</td></tr>`}</tbody></table></div>`;
   el.open = wasOpen;
+  bindGapBets(el);
 }
 function renderLineRecord() {
   const el = $("#line-record"); if (!el) return;
