@@ -325,7 +325,113 @@ def line_results(conn, season: str, now_utc: str = None, card_days: int = 4) -> 
     cut = str((pd.Timestamp(last_day) - pd.Timedelta(days=card_days)).date())
     return {"games": {k: v for k, v in games.items() if v["game_date"] >= cut}, "record": record,
             "big_spread": SPREAD_GAP_NOTE, "big_total": TOTAL_GAP_NOTE,
-            "highlighted": highlighted(games)}
+            "highlighted": highlighted_ever(conn, g, games)}
+
+
+def highlighted_ever(conn, g: pd.DataFrame, games: dict, gap: float = HIGHLIGHT_GAP, price: int = -110) -> dict:
+    """Every finished game that lit up on the Games tab at any point before tip-off (Dec 28, 2026 on: before that,
+    only games still more than `gap` apart at the last pregame update counted, so a game that lit up in the
+    morning and then had its line move toward the model dropped off the tracker).
+
+    Replays each pregame update: the model's projection from that run against the DraftKings line the page showed
+    with it (the newest one fetched by the end of that run). The first time either market was more than `gap`
+    apart, that line and that side are what get graded, the same thing the page showed when it lit up. The gap at
+    tip-off is kept alongside for comparison. Rows are otherwise as in `highlighted`.
+    """
+    try:
+        e = pd.read_sql_query("SELECT game_id, fetched_at, home_spread, total FROM espn_lines", conn)
+        p = pd.read_sql_query(
+            """SELECT p.game_id, r.started_at, COALESCE(r.finished_at, r.started_at) AS shown_at, p.spread_mean,
+                      p.total_mean FROM game_projections p JOIN model_runs r ON r.run_id = p.run_id""", conn)
+    except Exception:
+        return highlighted(games, gap, price)
+    fin = g.set_index("game_id")
+    snap = _first_lit(p, e, g[g.game_id.isin(games)][["game_id", "tip_utc"]], gap)
+    win = 100 / -price if price < 0 else price / 100
+    rows = []
+    for (gid, mk), x in snap.items():
+        gm = games[gid]
+        f = fin.loc[gid]
+        margin, total = int(f.home_score - f.away_score), int(f.home_score + f.away_score)
+        if mk == "spread":
+            home = x["lean"] > 0
+            res = _grade(x["lean"], margin + x["home_spread"])
+            pick = {"team_id": gm["home_team_id"] if home else gm["away_team_id"],
+                    "line": x["home_spread"] if home else -x["home_spread"]}
+            final, tip = margin, gm.get("spread_lean")
+        else:
+            res = _grade(x["lean"], total - x["line_total"])
+            pick = {"side": "over" if x["lean"] > 0 else "under", "line": x["line_total"]}
+            final, tip = total, gm.get("total_lean")
+        rows.append({"game_id": gid, "game_date": gm["game_date"], "home_team_id": gm["home_team_id"],
+                     "away_team_id": gm["away_team_id"], "market": mk, "gap": round(abs(x["lean"]), 1), **pick,
+                     "model": round(x["model"], 1), "final": final, "home_score_margin": margin, "result": res,
+                     "flagged_at": x["at"], "gap_at_tip": None if tip is None else round(abs(tip), 1),
+                     "same_side_at_tip": None if tip is None else bool((tip > 0) == (x["lean"] > 0)),
+                     "units": round(win if res == "won" else -1.0 if res == "lost" else 0.0, 3)})
+    rows.sort(key=lambda r: (r["game_date"], r["game_id"], r["market"]))
+    run = 0.0
+    for r in rows:
+        run += r["units"]
+        r["running"] = round(run, 2)
+
+    def rec(sub):
+        return {"won": sum(r["result"] == "won" for r in sub), "lost": sum(r["result"] == "lost" for r in sub),
+                "push": sum(r["result"] == "push" for r in sub), "units": round(sum(r["units"] for r in sub), 2)}
+
+    still = [r for r in rows if r["gap_at_tip"] is not None and r["gap_at_tip"] > gap and r["same_side_at_tip"]]
+    return {"gap": gap, "price": price, "rows": rows[::-1], "all": rec(rows),
+            "spread": rec([r for r in rows if r["market"] == "spread"]),
+            "total": rec([r for r in rows if r["market"] == "total"]),
+            "still_at_tip": rec(still), "faded_by_tip": rec([r for r in rows if r not in still]),
+            "graded_on": "first time it lit up"}
+
+
+def lit_not_final(conn, gap: float = HIGHLIGHT_GAP) -> dict:
+    """Games not over yet that have lit up at some point (they go on the tracker as pending, even if the gap has
+    since closed), keyed by game id, with the first time and the line each market lit up at."""
+    try:
+        g = pd.read_sql_query(
+            """SELECT game_id, tip_utc FROM games WHERE status != 'final'
+               AND tip_utc >= strftime('%Y-%m-%dT%H:%M:%SZ', 'now', '-1 day')
+               AND tip_utc <= strftime('%Y-%m-%dT%H:%M:%SZ', 'now', '+2 days')""", conn)
+        e = pd.read_sql_query("SELECT game_id, fetched_at, home_spread, total FROM espn_lines", conn)
+        p = pd.read_sql_query(
+            """SELECT p.game_id, r.started_at, COALESCE(r.finished_at, r.started_at) AS shown_at, p.spread_mean,
+                      p.total_mean FROM game_projections p JOIN model_runs r ON r.run_id = p.run_id""", conn)
+    except Exception:
+        return {}
+    out = {}
+    for (gid, mk), x in _first_lit(p, e, g, gap).items():
+        out.setdefault(gid, {})[mk] = {"lean": round(x["lean"], 1), "line": x["home_spread"] if mk == "spread" else x["line_total"],
+                                       "model": round(x["model"], 1), "at": x["at"]}
+    return out
+
+
+def _first_lit(p: pd.DataFrame, e: pd.DataFrame, games: pd.DataFrame, gap: float) -> dict:
+    """Replay pregame updates for `games` (game_id, tip_utc): the first run at which each market was more than
+    `gap` apart from the DraftKings line the page showed with it."""
+    p = p[p.game_id.isin(games.game_id)].merge(games[["game_id", "tip_utc"]])
+    p = p[p.started_at < p.tip_utc].sort_values(["game_id", "started_at"])
+    e = e[e.game_id.isin(games.game_id)].sort_values("fetched_at")
+    snap = {}
+    for gid, runs in p.groupby("game_id"):
+        lines = e[e.game_id == gid]
+        if not len(lines):
+            continue
+        for r in runs.itertuples():
+            ln = lines[lines.fetched_at <= r.shown_at]
+            if not len(ln):
+                continue
+            ln = ln.iloc[-1]
+            for mk, lean in (("spread", None if pd.isna(ln.home_spread) else r.spread_mean + ln.home_spread),
+                             ("total", None if pd.isna(ln.total) else r.total_mean - ln.total)):
+                if lean is None or abs(lean) <= gap or (gid, mk) in snap:
+                    continue
+                snap[(gid, mk)] = {"lean": float(lean), "home_spread": float(ln.home_spread) if mk == "spread" else None,
+                                   "line_total": float(ln.total) if mk == "total" else None,
+                                   "model": float(r.spread_mean if mk == "spread" else r.total_mean), "at": r.shown_at}
+    return snap
 
 
 def highlighted(games: dict, gap: float = HIGHLIGHT_GAP, price: int = -110) -> dict:
@@ -415,6 +521,7 @@ def enrich(conn, season: str, sims: dict, proj: dict, ratings_payload: dict) -> 
         sims["market_record"] = {}
     try:
         sims["line_results"] = line_results(conn, season)
+        sims["lit_pending"] = lit_not_final(conn)
     except Exception:
         log.exception("Line results failed")
         sims["line_results"] = {}
