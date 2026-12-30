@@ -426,6 +426,49 @@ def latest_report(conn):
     return dict(r) if r else None
 
 
+CARRY_DAYS = 5
+LONG_OUT_DAYS = 21
+
+
+def carried_statuses(conn, report_time_et, team_id, roster, listed, days: int = CARRY_DAYS) -> dict:
+    """Out or doubtful players who just changed teams (Dec 30, 2026).
+
+    A traded player who was out with his old team (Kristaps Porzingis, out all season as "Not With Team" for
+    Golden State, traded to Washington on Dec 29) isn't on his new team's report until that team files one
+    that includes him, and until then he looked fully available. If a player on this roster isn't on this
+    team's report, but his newest entry in the last `days` days is out or doubtful for another team, and he
+    hasn't played since, that status carries over. Players who leave their own team's report are cleared
+    as usual; this only applies across teams, and only to long absences (no game in the last three weeks):
+    a player who sat a game or two, or was held out while the trade went through, isn't carried.
+    """
+    out = {}
+    from datetime import datetime, timedelta
+    cutoff = (datetime.fromisoformat(str(report_time_et)[:16]) - timedelta(days=days)).strftime("%Y-%m-%dT%H:%M")
+    for p in roster:
+        if p in listed:
+            continue
+        r = conn.execute(
+            """SELECT e.status, e.reason, e.team_id, r.report_time_et FROM injury_report_entries e
+               JOIN injury_reports r ON r.report_id = e.report_id
+               WHERE e.player_id = ? AND r.report_time_et >= ? ORDER BY r.report_time_et DESC LIMIT 1""",
+            (p, cutoff)).fetchone()
+        if not r or r[2] == team_id or r[0] not in ("out", "doubtful"):
+            continue
+        # only long absences: no game in the last LONG_OUT_DAYS days (a player sitting a game or two, or
+        # held out because the trade was pending, plays again once he arrives)
+        played = conn.execute(
+            """SELECT 1 FROM player_game_stats s JOIN games g ON g.game_id = s.game_id
+               WHERE s.player_id = ? AND s.seconds > 0 AND g.game_date >= ? LIMIT 1""",
+            (p, (datetime.fromisoformat(str(report_time_et)[:10]) - timedelta(days=LONG_OUT_DAYS)).strftime("%Y-%m-%d"))).fetchone()
+        if played:
+            continue
+        old = conn.execute("SELECT abbr FROM teams WHERE team_id = ?", (r[2],)).fetchone()
+        out[p] = {"player_id": p, "player_name_raw": None, "status": r[0], "carried": True,
+                  "reason": f"{r[1] or r[0].title()} (from {old[0] if old else 'his old team'}'s report; "
+                            f"not on this team's report yet)"}
+    return out
+
+
 def report_statuses(conn, report_id, game_id, team_id, game_date):
     rows = conn.execute(
         """SELECT player_id, player_name_raw, status, reason FROM injury_report_entries
@@ -480,6 +523,8 @@ def project_games(conn, season: str, games: list, rates: dict) -> dict:
             roster, roster_status, roster_date = team_roster(conn, team_id, season)
             entries = report_statuses(conn, rep["report_id"], g["game_id"], team_id, g["game_date"]) if rep else []
             listed = {e["player_id"]: e for e in entries if e["player_id"]}
+            if rep:
+                listed.update(carried_statuses(conn, rep["report_time_et"], team_id, roster, listed))
             submitted = not any(e["status"] == "not_yet_submitted" for e in entries)
             out_ids = {p for p, e in listed.items() if e["status"] == "out"}
             uncertain = [p for p, e in listed.items() if e["status"] in ("questionable", "doubtful") and p in roster]
