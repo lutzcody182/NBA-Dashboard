@@ -54,44 +54,51 @@ jobs:
       - name: Install Python packages
         run: pip install -r requirements.txt
 
-      # A network hiccup must never look like "no database yet": on Dec 11, 2026 one did, and that run saved a new,
-      # nearly empty database over the real one. So: try 3 times, and start fresh only when no saved copy exists.
+      # The saved database must never be replaced by an empty one. On Dec 11, 2026 a network hiccup looked like
+      # "no database yet"; on Dec 30, 2026 an upload failed after GitHub had already deleted the old copy, the
+      # next run found nothing and started over, and an old repair step loaded the Dec 11 copy. So: try 3 times,
+      # fall back to the half-finished upload (nba.sqlite.gz.next) if a swap was interrupted, and never start a new
+      # database on its own: that only happens when the "setup-history" job is run by hand.
       - name: Download the database
         run: |
           mkdir -p db
           for try in 1 2 3; do
-            if gh release download data-store --pattern nba.sqlite.gz --dir db --clobber; then
-              gunzip -f db/nba.sqlite.gz
-              stat -c %s db/nba.sqlite > db/restored_size
-              echo "Database restored."
-              exit 0
-            fi
-            rm -f db/nba.sqlite.gz
+            for name in nba.sqlite.gz nba.sqlite.gz.next; do
+              if gh release download data-store --pattern "$name" --dir db --clobber 2>/dev/null; then
+                [ "$name" = nba.sqlite.gz ] || mv "db/$name" db/nba.sqlite.gz
+                gunzip -f db/nba.sqlite.gz
+                stat -c %s db/nba.sqlite > db/restored_size
+                echo "Database restored ($name)."
+                exit 0
+              fi
+              rm -f "db/$name"
+            done
             sleep 15
           done
-          assets=$(gh release view data-store --json assets -q '.assets[].name') || {
-            echo "Could not download the database or reach the release; stopping so the saved copy is kept."; exit 1; }
-          if echo "$assets" | grep -qx nba.sqlite.gz; then
-            echo "The saved database exists but would not download; stopping so it is not replaced."; exit 1
+          if [ "${{ github.event_name }}" = workflow_dispatch ] && [ "${{ inputs.job }}" = setup-history ]; then
+            echo "No saved database; starting a new one (setup-history run by hand)."; exit 0
           fi
-          echo "No saved database yet; starting a new one."
+          msg="NBA update stopped: the saved database could not be downloaded. Nothing was changed."
+          echo "$msg"
+          [ -n "$NTFY_TOPIC" ] && curl -s -H "Title: NBA Court Lab: database missing" -H "Priority: high" -d "$msg" "https://ntfy.sh/$NTFY_TOPIC" >/dev/null || true
+          exit 1
+        env:
+          NTFY_TOPIC: ${{ secrets.NTFY_TOPIC }}
 
-      # One-time repair after the Dec 11, 2026 wipe: if the saved database has lost the past seasons and the
-      # db-restore branch holds the Dec 11 copy (in pieces), put that copy back. Does nothing once they're back.
-      - name: Put back the Dec 11 database if the past seasons are missing
+      # One-time repair after the Dec 30, 2026 wipe: the db-patch branch holds the runs, projections, line history
+      # and injury reports from Dec 11 to Dec 29 (from a copy made on Dec 29), and pipeline/restore_patch.py merges
+      # them back in. It records itself in maintenance_log, so later runs skip it.
+      - name: Put back the Dec 11-29 history (one time)
         run: |
-          past=$(python -c "import sqlite3; print(sqlite3.connect('db/nba.sqlite').execute(\"SELECT COUNT(*) FROM games WHERE season_id = '2025-26' AND status = 'final'\").fetchone()[0])" 2>/dev/null || echo 0)
-          if [ "$past" -ge 1000 ]; then echo "Past seasons are there; nothing to restore."; exit 0; fi
-          if ! git fetch --depth 1 origin db-restore; then echo "No db-restore branch; nothing to restore."; exit 0; fi
-          rm -f restore.xz
-          for f in $(git ls-tree --name-only FETCH_HEAD | grep '^nba.sqlite.xz.part-' | sort); do
-            git cat-file blob "FETCH_HEAD:$f" >> restore.xz
-          done
-          echo "$(git cat-file blob FETCH_HEAD:sha256.txt | tr -d '[:space:]')  restore.xz" | sha256sum -c -
-          xz -d -c restore.xz > db/nba.sqlite
-          rm -f restore.xz
+          done_already=$(python -c "import sqlite3; c = sqlite3.connect('db/nba.sqlite'); print(c.execute(\"SELECT COUNT(*) FROM sqlite_master WHERE name = 'maintenance_log'\").fetchone()[0] and c.execute(\"SELECT COUNT(*) FROM maintenance_log WHERE key = 'restore_2026-12-29'\").fetchone()[0])" 2>/dev/null || echo 0)
+          if [ "$done_already" != "0" ]; then echo "Already put back; nothing to do."; exit 0; fi
+          if ! git fetch --depth 1 origin db-patch; then echo "No db-patch branch; nothing to do."; exit 0; fi
+          git cat-file blob FETCH_HEAD:patch.sqlite.xz > patch.sqlite.xz
+          echo "$(git cat-file blob FETCH_HEAD:sha256.txt | tr -d '[:space:]')  patch.sqlite.xz" | sha256sum -c -
+          xz -d -f patch.sqlite.xz
+          python -m pipeline.restore_patch db/nba.sqlite patch.sqlite
+          rm -f patch.sqlite
           stat -c %s db/nba.sqlite > db/restored_size
-          echo "Restored the Dec 11 database."
 
       - name: Load past seasons (first-time setup)
         if: github.event_name == 'workflow_dispatch' && inputs.job == 'setup-history'
@@ -137,8 +144,21 @@ jobs:
             if [ -f db/restored_size ] && [ "$(stat -c %s db/nba.sqlite)" -lt "$(( $(cat db/restored_size) / 2 ))" ]; then
               echo "The database shrank by more than half during this run; not saving it."; exit 1
             fi
-            gzip -kf db/nba.sqlite
-            gh release upload data-store db/nba.sqlite.gz --clobber
+            # Upload under a second name first and swap only once it's all there, so a failed upload can never
+            # leave the release without a database (what happened on Dec 30, 2026).
+            gzip -c db/nba.sqlite > db/nba.sqlite.gz.next
+            gh release upload data-store db/nba.sqlite.gz.next --clobber
+            api="repos/${{ github.repository }}/releases/tags/data-store"
+            want=$(stat -c %s db/nba.sqlite.gz.next)
+            got=$(gh api "$api" --jq '.assets[] | select(.name == "nba.sqlite.gz.next") | .size')
+            if [ "$got" != "$want" ]; then
+              echo "The upload didn't finish ($got of $want bytes); the saved database was left as it was."; exit 1
+            fi
+            old=$(gh api "$api" --jq '.assets[] | select(.name == "nba.sqlite.gz") | .id')
+            new=$(gh api "$api" --jq '.assets[] | select(.name == "nba.sqlite.gz.next") | .id')
+            if [ -n "$old" ]; then gh api -X DELETE "repos/${{ github.repository }}/releases/assets/$old"; fi
+            gh api -X PATCH "repos/${{ github.repository }}/releases/assets/$new" -f name=nba.sqlite.gz >/dev/null
+            echo "Database saved."
           fi
 
       - name: Build the site
